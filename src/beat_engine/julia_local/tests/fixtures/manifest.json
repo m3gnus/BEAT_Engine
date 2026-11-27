@@ -14,7 +14,7 @@
     },
     {
       "file": "near_correction_static_golden.json",
-      "sha256": "1d9720b9dafeb1fc8f2105c9dce8e7a5f6ab03c71507e87146d0c8c2a8da9bd9",
+      "sha256": "68af07dff712df279b22b445ed9f583d5e4c6e8d53a196ac53f16fbd60c98d1f",
       "origin": "scripts/near_correction_static_golden.jl"
     }
   ]

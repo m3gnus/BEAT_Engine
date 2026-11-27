@@ -85,8 +85,8 @@ function pairs_edge()
     for angle in (3, 10, 25, 45, 90, 120, 160, 180, 200, 270, 330, 357)
         for (shape, height, along) in (("normal", 0.06, 0.45), ("cap", 0.012, 0.5), ("sliver", 0.0045, 0.5), ("skew", 0.03, 1.4))
             # A skew face folded within 30 degrees onto the test face is a fin
-            # whose free vertex projects outside the test face: the vertex-based
-            # closeness does not see it (see the specification), so it is left out.
+            # whose free vertex projects outside the test face; it is left out of
+            # this set (the classification's fold test sends such fins to tier 1).
             shape == "skew" && (angle < 30 || angle > 330) && continue
             p = hinge(a, b, c, height, along, angle)
             push!(out, ("edge-$(shape)-$(angle)", (a, b, c), (b, a, p)))

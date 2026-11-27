@@ -9,11 +9,14 @@ wavenumber, and rebuilds their operator blocks at each frequency by a short
 contraction, with no quadrature per frequency.
 
 This document is the BEAT side of the scheme: what is selected, what is
-stored, and how the moments are integrated. The code is
-`src/BeatEngineNearSelection.jl` (selection) and `src/BeatEngineNearStatic.jl`
-(moments, contraction); the tests are `tests/near_correction_static_tests.jl`.
-It does not yet change any assembly route: excluding the selected pairs from
-the regular and singular passes and adding their blocks is a later step.
+stored, how the moments are integrated, and how the assembly routes use them.
+The code is `src/BeatEngineNearSelection.jl` (selection),
+`src/BeatEngineNearStatic.jl` (moments, contraction) and
+`src/BeatEngineNearRoutes.jl` (exclusion, addition, request options); the
+tests are `tests/near_correction_static_tests.jl`,
+`tests/near_correction_routes_tests.jl`,
+`tests/metal_near_correction_routes_tests.jl` (Metal hardware) and
+`tests/compiled_near_correction_tests.jl` (the compiled driver).
 
 ## Pair classification
 
@@ -42,7 +45,7 @@ the set P of ordered pairs (each with its transform), in two tiers:
 
 | Tier | Pairs | Integration |
 |---|---|---|
-| 1 | s < 0.1; closeness < 0.15 | Exact static inner integrals, adaptive outer rule (below) |
+| 1 | s < 0.1; closeness < 0.15; folds (below) | Exact static inner integrals, adaptive outer rule (below) |
 | band | 0.1 <= s < 0.25 | Conical tensor rule of order 16 on each face |
 | band | 0.25 <= s < 0.5 | Conical tensor rule of order 8 |
 | band | 0.15 <= closeness < 0.3 | Sauter-Schwab (Duffy) rule of order 12 |
@@ -52,13 +55,30 @@ The band rules are the cheapest fixed rules that meet 1e-4 per block against
 a converged float64 reference in their ranges. Below s = 0.1 and closeness =
 0.15 no fixed rule does, which is why tier 1 exists.
 
-**Known gaps.** Closeness looks at vertices only. Two touching faces whose
+**Folds.** Closeness looks at vertices only. Two touching faces whose
 interiors fold close onto each other (a fin) while their free vertices
-project outside the other face keep a closeness above 0.15; no Duffy order
-converges on them, so the band's Duffy 12 errs by 1e-4 to order one. Duffy 12
-also misses 1e-4 (by up to about 3e-3) on a few strongly skewed vertex
-contacts with closeness 0.16 to 0.19. The golden vectors keep such pairs,
-flagged `exceeds_tier_gate`, and the tests mark them as known failures.
+project outside the other face keep a closeness in the band, where no Duffy
+order converges on them; skewed contacts near a right angle also miss 1e-4
+with Duffy 12. So a touching pair of the band goes to tier 1 when it folds:
+
+- a vertex contact whose *fold distance*, the smaller of each face's far edge
+  (the edge opposite the shared vertex) to the other face over the larger
+  diameter, is below `tier1_closeness`;
+- an edge contact whose faces open less than a right angle (the angle
+  between the half-planes about the shared edge: 0 folded flat, 180 degrees
+  coplanar), or open at a right angle (within about 0.06 degrees) with
+  closeness below 0.2.
+
+The fold tests only move band pairs to tier 1; P itself is selected by
+closeness and s as above. They were set on a synthetic probe of 377 touching
+band pairs (260 random vertex contacts, 117 skewed edge contacts from 20 to
+140 degrees) against the exact reference: every pair above 1e-4 with Duffy 12
+had a fold distance below 0.13 or an opening of at most 90 degrees (at 90
+degrees, closeness below 0.2), and 7 of the 205 passing vertex contacts are
+promoted with them. On the thin-walled horn of the threshold sweep (4,090
+faces) they promote 21 of its 3,178 band touching pairs and leave P as it was.
+The golden vectors hold the 11 synthetic pairs that motivated them (three
+folds, eight skewed contacts), now tier 1 and within its gate.
 
 ## Moments
 
@@ -176,3 +196,54 @@ curl and normal products the contraction needs, and `build_seconds` (wall),
 counts, panels left at the contact floor and pairs whose estimate did not
 converge within 4,000 panels. Faces without area are refused, naming the
 face.
+
+## On the assembly routes
+
+`build_near_correction_static_plan(mesh, symmetry_mode; k_max, separation,
+singular_closeness)` selects P, builds the moment cache for |k| <= `k_max`
+and lists, per transform and test face, the trial faces of P. Every route
+then does two things:
+
+1. **Exclude.** The regular pass skips each pair of P (identity and every
+   image transform), and the order-4 Duffy caches lose P's touching pairs
+   (`near_correction_static_filter_singular_cache`; the image caches are
+   filtered when the CPU or Metal assembly cache is built with the plan).
+   A pair of P reaches the operators from nowhere else.
+2. **Add.** At each frequency the cache contracts P's blocks at the signed
+   wavenumber and the route adds them, before the symmetry row weights, in
+   the form it assembles: S, K', D and H for the four-operator routes;
+   `-D + (i/k) H` and `(-S - (i/k) K') q` for the fused Burton-Miller
+   system; `-D + (i/k) H` and `-S - (i/k) K'` (that is, -dC) for the combined
+   coupled assembly, which holds -C until its row weighting.
+
+| Route | Exclusion | Addition |
+|---|---|---|
+| CPU four operators, scalar and SIMD regular kernels | per-test sorted lists | host scatter |
+| CPU fused Burton-Miller (WG's default exterior), scalar and SIMD | per-test sorted lists | host scatter with q |
+| CPU condensed coupled (own regular fork) | per-test lists, per transform | host scatter |
+| CPU monolithic coupled | through the four-operator assembly | host scatter |
+| Metal four operators (pair_gather) | one bit per pair and transform | host edit of the device operators |
+| Metal fused Burton-Miller | same bitmap | host edit of the system and right-hand side |
+| Metal combined coupled | same bitmap | host edit of A and the retained -C |
+
+The Metal bitmap holds one bit per ordered (test, trial) face pair, a row of
+`ceil(faces/32)` words per test face, one bitmap per transform, read in O(1)
+by the pair kernels (meshes up to about 262,000 faces). With no plan the
+kernels get a one-word placeholder and a row width of 0, and every route
+assembles exactly what it did before; a plan of zero pairs is bit-identical
+too.
+
+**Requests.** `solver_options.near_correction_enabled` (default false),
+`near_correction_scheme` (`"static"`, the only scheme compiled solves run),
+`near_correction_separation` (0.5) and `near_correction_singular_closeness`
+(0.3); the tier 1 split (0.1, 0.15) is fixed, pulled down with a smaller
+band limit. The worker advertises `near_correction_schemes` per backend (CPU
+and Metal: `static`). Results carry the selection counts, thresholds, `k_max`,
+term count and build time in `diagnostics.near_correction`.
+
+**Refusals**, each naming the remedy: CUDA and ROCm; host-staged Metal
+assembly and Metal's non-default regular or singular kernel modes; interior
+FEM solves; a coupled request without the frequency-invariant cache; a
+plan for another mesh, symmetry or a partial element set; an assembly cache
+built for another plan; the tensor near correction alongside it; and a
+wavenumber beyond the cache's `k_max`.

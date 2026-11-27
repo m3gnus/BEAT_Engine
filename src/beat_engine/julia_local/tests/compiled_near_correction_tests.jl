@@ -1,0 +1,114 @@
+# Standalone, and safe to include in runtests.jl via an isolated driver namespace.
+# The static near correction through the compiled driver: the request keys,
+# both CPU exterior assemblies agreeing with it on, the diagnostics, and the
+# refusals (CUDA, ROCm, interior FEM, a tensor-scheme request).
+module CompiledNearCorrectionTests
+using Test, StaticArrays, LinearAlgebra, Base64, JSON
+include(joinpath(@__DIR__, "..", "BeatEngineCompiledDriver.jl"))
+
+function captured_result(request)
+    mktemp() do _, io
+        redirect_stdout(io) do
+            solve_request(request; event_mode=true)
+        end
+        flush(io); seekstart(io)
+        only([JSON.parse(line)["result"] for line in eachline(io)])
+    end
+end
+
+const V3 = SVector{3,Float64}
+include(joinpath(@__DIR__, "near_correction_static_helpers.jl"))
+
+"""The thin slab as a Gmsh 2.2 file (physical tag 1), for the compiled requests below."""
+const SLAB_MSH = let mesh = slab_mesh(n=3), path = tempname() * ".msh"
+    open(path, "w") do io
+        println(io, "\$MeshFormat\n2.2 0 8\n\$EndMeshFormat\n\$Nodes\n", length(mesh.vertices))
+        for (i, v) in enumerate(mesh.vertices)
+            println(io, i, " ", v[1], " ", v[2], " ", v[3])
+        end
+        println(io, "\$EndNodes\n\$Elements\n", length(mesh.faces))
+        for (i, f) in enumerate(mesh.faces)
+            println(io, i, " 2 2 1 1 ", f[1], " ", f[2], " ", f[3])
+        end
+        println(io, "\$EndElements")
+    end
+    path
+end
+
+"""The example request on a mesh: the thin slab (P holds tier 1 and band pairs) or the two
+tetrahedra of test_meshes (P is empty: the zero-selection case, Q8)."""
+function near_request(; enabled=true, assembly="direct_system", precision="float64", mesh=:slab)
+    request = JSON.parsefile(joinpath(@__DIR__, "..", "..", "beat_contract", "example-exterior-request.json"))
+    request["compiled_system"]["meshes"][1]["file"] = mesh == :slab ? SLAB_MSH :
+        joinpath(@__DIR__, "..", "test_meshes", "two_tetrahedra.msh")
+    request["compiled_system"]["meshes"][1]["scale_to_m"] = mesh == :slab ? 1.0 : 0.1
+    request["compiled_system"]["boundaries"][1]["group"]["tag"] = 1
+    request["frequencies_hz"] = [300.0]
+    request["solver_options"]["quadrature_order"] = 2
+    request["solver_options"]["singular_order"] = 4
+    request["solver_options"]["precision"] = precision
+    request["solver_options"]["burton_miller_assembly"] = assembly
+    request["solver_options"]["near_correction_enabled"] = enabled
+    enabled && (request["solver_options"]["near_correction_scheme"] = "static")
+    request["outputs"] = [Dict("id" => q, "quantity" => q, "target_ids" => [], "options" => Dict())
+        for q in ("bem_boundary_pressure", "radiation_impedance")]
+    return request
+end
+
+decoded(result, id) = begin
+    item = only(filter(q -> q["id"] == id, result["quantities"]))
+    reinterpret(ComplexF64, base64decode(item["values"]["content_base64"]))
+end
+
+message(f) = try
+    f(); ""
+catch error
+    sprint(showerror, error)
+end
+
+@testset "compiled static near correction: keys, routes and diagnostics" begin
+    off = captured_result(near_request(enabled=false))
+    absent = near_request(enabled=false)
+    delete!(absent["solver_options"], "near_correction_enabled")
+    @test captured_result(absent)["quantities"] == off["quantities"]
+    @test off["diagnostics"]["near_correction"] === nothing
+    direct = captured_result(near_request())
+    operators = captured_result(near_request(assembly="operator_matrices"))
+    near = direct["diagnostics"]["near_correction"]
+    @test near["scheme"] == "static"
+    @test near["separation"] == 0.5 && near["singular_closeness"] == 0.3
+    @test near["tier1_separation"] == 0.1 && near["tier1_closeness"] == 0.15
+    @test near["pairs"]["total"] > 0
+    @test near["k_max"] ≈ 2pi * 300 / 343 rtol = 1e-6
+    # The fused system and the four operators agree with the correction on, and it moves the answer.
+    p_direct, p_operators, p_off = (decoded(r, "bem_boundary_pressure") for r in (direct, operators, off))
+    @test norm(p_direct - p_operators) / norm(p_operators) < 1e-12
+    @test norm(p_direct - p_off) / norm(p_off) > 1e-8
+    # Zero pairs selected (Q8): bit-identical to the correction off.
+    q8 = captured_result(near_request(mesh=:tetrahedra))
+    @test q8["diagnostics"]["near_correction"]["pairs"]["total"] == 0
+    @test q8["quantities"] == captured_result(near_request(enabled=false, mesh=:tetrahedra))["quantities"]
+    # Thresholds pass through, and the tier 1 split follows a smaller band.
+    narrow = near_request()
+    narrow["solver_options"]["near_correction_separation"] = 0.05
+    @test captured_result(narrow)["diagnostics"]["near_correction"]["tier1_separation"] == 0.05
+end
+
+@testset "compiled static near correction: refusals" begin
+    for backend in ("cuda", "rocm")
+        request = near_request(precision="float32")
+        request["solver_options"]["bem_backend"] = backend
+        @test occursin("BEAT CPU and BEAT Metal only", message(() -> solve_request(request)))
+    end
+    tensor = near_request()
+    tensor["solver_options"]["near_correction_scheme"] = "tensor"
+    @test occursin("near_correction_scheme", message(() -> solve_request(tensor)))
+    interior = near_request()
+    interior["compiled_system"]["regions"][1]["kind"] = "bounded_air"
+    @test occursin("interior FEM solve has none", message(() -> solve_request(interior)))
+    cold = near_request()
+    cold["frequencies_hz"] = Float64[]
+    @test !isempty(message(() -> solve_request(cold)))
+end
+
+end

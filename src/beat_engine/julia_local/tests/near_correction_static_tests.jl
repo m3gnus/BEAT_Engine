@@ -192,6 +192,35 @@ end
     @test_throws ErrorException near_correction_static_selection(slab_mesh(), :off; tier1_closeness=0.4)
 end
 
+@testset "static near correction: folds and right-angle skew go to tier 1" begin
+    selection = B.NearCorrectionStaticSelection(B.SymmetryTransform[], B.NearCorrectionStaticPair[], 0.5, 0.3, 0.1, 0.15, 0.25)
+    class(t, u) = near_correction_static_classify(t, u, B.geometric_adjacency_info(t, u; tolerance=1e-8), selection)
+    a, b, c = V3(0, 0, 0), V3(0.08, 0, 0), V3(0.028, 0.065, 0)
+    # A trial face on edge (b, a) whose free vertex sits `height` from the edge at `along` of it,
+    # turned `angle` degrees about the edge from the test face (0 folds it onto the test face).
+    hinged(height, along, angle) = (b, a, a + along * (b - a) + height * V3(0, cosd(angle), sind(angle)))
+    # A skewed fin (free vertex beyond the edge's end): closeness is the trial face's inverse aspect.
+    for (height, angle, tier) in ((0.043, 30, 1), (0.043, 89.99, 2), (0.043, 120, 2),
+                                  (0.03, 90, 1), (0.03, 105, 2), (0.05, 45, 1))
+        result = class((a, b, c), hinged(height, 1.4, angle))
+        @test result.kind == B.NEAR_STATIC_KIND_EDGE && 0.15 <= result.measure < 0.3
+        @test result.tier == tier
+        @test B.near_correction_pair_opening_cosine((a, b, c), hinged(height, 1.4, angle), (true, true, false),
+            (true, true, false)) ≈ cosd(angle) atol = 1e-12
+    end
+    # A vertex contact whose far edge passes 0.5 mm over the test face while both free vertices
+    # project outside it: closeness stays in the band, the fold distance does not.
+    trial = (a, V3(0.06, -0.03, 0.0005), V3(-0.02, 0.07, 0.0005))
+    result = class((a, b, c), trial)
+    @test result.kind == B.NEAR_STATIC_KIND_VERTEX && result.measure >= 0.15 && result.tier == 1
+    @test B.near_correction_pair_fold_distance((a, b, c), trial, (true, false, false), (true, false, false)) < 0.01
+    open_trial = (a, V3(-0.05, -0.03, 0.02), V3(-0.03, -0.06, 0.03))
+    @test B.near_correction_pair_fold_distance((a, b, c), open_trial, (true, false, false), (true, false, false)) > 0.15
+    # The fold tests only promote: P is the same set, and coincident pairs are untouched.
+    @test B.near_correction_pair_fold_distance((a, b, c), (a, b, c), (true, true, true), (true, true, true)) == Inf
+    @test isnan(B.near_correction_pair_opening_cosine((a, b, c), trial, (true, false, false), (true, false, false)))
+end
+
 @testset "static near correction: contraction equals BEAT's pair kernel" begin
     te = (V3(0, 0, 0), V3(0.1, 0, 0), V3(0.03, 0.08, 0))
     cases = [
@@ -324,7 +353,6 @@ const GOLDEN = joinpath(@__DIR__, "fixtures", "near_correction_static_golden.jso
     vec3(v) = V3(Float64.(v)...)
     tri(v) = (vec3(v[1]), vec3(v[2]), vec3(v[3]))
     tier_errors = Dict(1 => 0.0, 2 => 0.0)
-    known_gaps = 0
     checked = 0
     recomputed = 0
     c = golden["classification"]
@@ -355,24 +383,17 @@ const GOLDEN = joinpath(@__DIR__, "fixtures", "near_correction_static_golden.jso
             class.orientation == orientation
         @test class.measure ≈ record["measure"] rtol = 1e-12
         # Production moments (the pair's own tier and rule) against the reference.
-        # A record flagged `exceeds_tier_gate` is a known gap of the
-        # classification (a fold the vertex-based closeness does not see, or a
-        # band pair Duffy 12 does not resolve to 1e-4): its gate is expected to
-        # fail, and @test_broken turns into an error if it starts to pass.
+        # Every pair meets its tier's gate: the folds and skewed contacts that
+        # Duffy 12 did not resolve are tier 1 by the fold test of the
+        # classification, and none is flagged `exceeds_tier_gate` any more.
         gate = tier == 1 ? 1e-6 : 1e-4
-        known_gap = record["exceeds_tier_gate"]
-        tier == 1 && @test !known_gap
-        known_gap && (known_gaps += 1)
+        @test !record["exceeds_tier_gate"]
         moments = B.near_correction_static_pair_moments(test, trial, nx, ny, kind, orientation, tier, record["rule_order"], terms)
         static = reference[1:21]
         d_scale = max(norm(static[1:12]), norm(static[13:21]) / scale)
         within = norm(moments[13:21] .- static[13:21]) <= gate * norm(static[13:21]) &&
             norm(moments[1:12] .- static[1:12]) <= gate * d_scale
-        if known_gap
-            @test_broken within
-        else
-            @test within
-        end
+        @test within
         # Per block, contracted at k * diameter = 0.05, 0.3 and 1 (both caches truncated alike).
         cx = B.surface_curls(test, nx); cy = B.surface_curls(trial, ny)
         for kd in (0.05, 0.3, 1.0)
@@ -385,8 +406,8 @@ const GOLDEN = joinpath(@__DIR__, "fixtures", "near_correction_static_golden.jso
             A, C = bm_blocks(near_correction_static_blocks(mine, 1, k), k)
             Ar, Cr = bm_blocks(near_correction_static_blocks(theirs, 1, k), k)
             error = max(relative(A, Ar), relative(C, Cr))
-            known_gap || (tier_errors[tier] = max(tier_errors[tier], error))
-            known_gap || @test error < gate
+            tier_errors[tier] = max(tier_errors[tier], error)
+            @test error < gate
         end
         # Where the independent check converged, it agrees with the reference;
         # every fifth tensor check is recomputed here.
@@ -403,8 +424,7 @@ const GOLDEN = joinpath(@__DIR__, "fixtures", "near_correction_static_golden.jso
     end
     @test checked >= 40
     @test recomputed >= 3
-    @test known_gaps <= 15
-    @info "golden pair vectors: largest block error" tier1 = tier_errors[1] band = tier_errors[2] known_gaps checked
+    @info "golden pair vectors: largest block error" tier1 = tier_errors[1] band = tier_errors[2] checked
 end
 
 @testset "static near correction: cache on a thin slab" begin

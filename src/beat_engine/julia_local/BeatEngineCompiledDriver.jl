@@ -2371,6 +2371,9 @@ function solve_interior_request(request, system, bounded_regions; event_mode=fal
     components = system["components"]
     ports = system["excitation_ports"]
     solver_options = get(request, "solver_options", Dict{String,Any}())
+    BeatEngineCore.near_correction_static_options(solver_options) === nothing || error(
+        "The near correction applies to BEM surfaces, and an interior FEM solve has none. Turn it off.",
+    )
     precision_name = lowercase(String(get(solver_options, "precision", "float64")))
     FloatType = if precision_name in ("float32", "complex64")
         Float32

@@ -11,6 +11,7 @@ using LinearAlgebra
 
 include(joinpath(@__DIR__, "contract_tests.jl"))
 include(joinpath(@__DIR__, "exterior_impedance_matrix_tests.jl"))
+include(joinpath(@__DIR__, "compiled_near_correction_tests.jl"))
 include(joinpath(@__DIR__, "exterior_transducer_tests.jl"))
 include(joinpath(@__DIR__, "exterior_transducer_symmetry_tests.jl"))
 include(joinpath(@__DIR__, "exterior_transducer_precision_tests.jl"))

@@ -17,6 +17,8 @@ export near_correction_order_for_ratio,
     near_correction_static_classify,
     near_correction_triangle_distance,
     near_correction_pair_closeness,
+    near_correction_pair_fold_distance,
+    near_correction_pair_opening_cosine,
     NearCorrectionStaticPair,
     NearCorrectionStaticSelection
 
@@ -271,6 +273,19 @@ function _near_static_segment_crossing(p::SVector{3,T}, q::SVector{3,T}, a::SVec
     return (s1 >= 0 && s2 >= 0 && s3 >= 0) ? x : nothing
 end
 
+"""Exact distance between segment pq and triangle (a, b, c): zero if it crosses the face,
+else the least of its ends against the face and of the segment against each edge."""
+function _near_static_segment_triangle_distance(p::SVector{3,T}, q::SVector{3,T}, a::SVector{3,T}, b::SVector{3,T}, c::SVector{3,T}) where {T}
+    _near_static_segment_crossing(p, q, a, b, c) === nothing || return zero(T)
+    distance = min(norm(p - _near_static_closest_point_on_triangle(p, a, b, c)),
+                   norm(q - _near_static_closest_point_on_triangle(q, a, b, c)))
+    for (u, v) in ((a, b), (b, c), (c, a))
+        x, y = _near_static_closest_points_on_segments(p, q, u, v)
+        distance = min(distance, norm(x - y))
+    end
+    return distance
+end
+
 """Exact distance between two triangles and a closest point on each.
 
 The minimum is attained at a vertex of one triangle against the other, or
@@ -331,6 +346,75 @@ function near_correction_pair_closeness(
     return Float64(closeness)
 end
 
+# Folds and right-angle skew: touching pairs that closeness passes into the band
+# although Duffy 12 does not resolve them to 1e-4 (a synthetic probe of 377
+# touching pairs, besides the golden set; docs/near-correction-static.md).
+#  - A vertex contact folds when either face's far edge (the edge opposite the
+#    shared vertex) comes close to the other face: the faces' interiors then
+#    approach each other along the whole fold although no free vertex does.
+#    Its fold distance, over the larger diameter, joins tier 1 below
+#    tier1_closeness, as closeness does.
+#  - An edge contact folds when its faces open less than a right angle (a fin
+#    or a sharp fold): near the shared edge they are then closer to each other
+#    than to the edge. At a right angle (a wall's cap) only skewed pairs, of
+#    closeness below NEAR_STATIC_RIGHT_ANGLE_SKEW, need tier 1.
+# Neither test adds pairs to P; both only move band pairs to tier 1.
+const NEAR_STATIC_RIGHT_ANGLE_SKEW = 0.2
+# cos(opening) within this of zero counts as a right angle (about 0.06 degrees).
+const NEAR_STATIC_RIGHT_ANGLE_TOLERANCE = 1.0e-3
+
+"""Far-edge fold distance of a vertex contact over the larger diameter (Inf for other contacts)."""
+function near_correction_pair_fold_distance(
+    test_vertices::NTuple{3,SVector{3,T}},
+    trial_vertices::NTuple{3,SVector{3,T}},
+    test_shared::NTuple{3,Bool},
+    trial_shared::NTuple{3,Bool},
+) where {T}
+    (count(test_shared) == 1 && count(trial_shared) == 1) || return Inf
+    diameter = max(_near_static_diameter(test_vertices), _near_static_diameter(trial_vertices))
+    fold = T(Inf)
+    for (own, other, shared) in ((test_vertices, trial_vertices, test_shared), (trial_vertices, test_vertices, trial_shared))
+        apex = findfirst(shared)
+        fold = min(fold, _near_static_segment_triangle_distance(own[mod1(apex + 1, 3)], own[mod1(apex + 2, 3)], other...))
+    end
+    return Float64(fold / diameter)
+end
+
+"""Cosine of an edge contact's opening angle (1 folded flat, 0 a right angle, -1 coplanar); NaN otherwise.
+
+The angle between the two faces' half-planes about the shared edge: between
+the components, perpendicular to the edge, of each face's free vertex.
+"""
+function near_correction_pair_opening_cosine(
+    test_vertices::NTuple{3,SVector{3,T}},
+    trial_vertices::NTuple{3,SVector{3,T}},
+    test_shared::NTuple{3,Bool},
+    trial_shared::NTuple{3,Bool},
+) where {T}
+    (count(test_shared) == 2 && count(trial_shared) == 2) || return NaN
+    first_shared = findfirst(test_shared)
+    second_shared = findlast(test_shared)
+    origin = SVector{3,Float64}(test_vertices[first_shared])
+    edge = normalize(SVector{3,Float64}(test_vertices[second_shared]) - origin)
+    test_free = SVector{3,Float64}(test_vertices[findfirst(!, test_shared)]) - origin
+    trial_free = SVector{3,Float64}(trial_vertices[findfirst(!, trial_shared)]) - origin
+    a = test_free - dot(test_free, edge) * edge
+    b = trial_free - dot(trial_free, edge) * edge
+    return clamp(dot(a, b) / (norm(a) * norm(b)), -1.0, 1.0)
+end
+
+"""Whether a band touching pair folds (see the comment above) and so belongs in tier 1."""
+function _near_static_folded(test, trial, test_shared, trial_shared, kind::Int, closeness::Float64, selection)
+    if kind == NEAR_STATIC_KIND_VERTEX
+        return near_correction_pair_fold_distance(test, trial, test_shared, trial_shared) < selection.tier1_closeness
+    elseif kind == NEAR_STATIC_KIND_EDGE
+        opening = near_correction_pair_opening_cosine(test, trial, test_shared, trial_shared)
+        return opening > NEAR_STATIC_RIGHT_ANGLE_TOLERANCE ||
+            (opening > -NEAR_STATIC_RIGHT_ANGLE_TOLERANCE && closeness < NEAR_STATIC_RIGHT_ANGLE_SKEW)
+    end
+    return false
+end
+
 function _near_static_kind(info)
     info.kind == :coincident && return NEAR_STATIC_KIND_COINCIDENT
     info.kind == :edge_adjacent && return NEAR_STATIC_KIND_EDGE
@@ -369,11 +453,13 @@ function near_correction_static_classify(test, trial, info, selection::NearCorre
             measure < selection.band_tensor_split ? NEAR_STATIC_BAND_TENSOR_CLOSE : NEAR_STATIC_BAND_TENSOR_FAR
         return (kind=kind, tier=tier, rule_order=order, measure=measure, orientation=(0, 0, 0, 0, 0))
     end
-    measure = near_correction_pair_closeness(
-        test, trial, _near_static_shared_flags(info.test_vertices), _near_static_shared_flags(info.trial_vertices),
-    )
+    test_shared = _near_static_shared_flags(info.test_vertices)
+    trial_shared = _near_static_shared_flags(info.trial_vertices)
+    measure = near_correction_pair_closeness(test, trial, test_shared, trial_shared)
     measure < selection.singular_closeness || return nothing
-    tier = measure < selection.tier1_closeness ? NEAR_STATIC_TIER_EXACT : NEAR_STATIC_TIER_BAND
+    tier = measure < selection.tier1_closeness ||
+        _near_static_folded(test, trial, test_shared, trial_shared, kind, measure, selection) ?
+        NEAR_STATIC_TIER_EXACT : NEAR_STATIC_TIER_BAND
     order = tier == NEAR_STATIC_TIER_EXACT ? 0 : NEAR_STATIC_BAND_DUFFY
     return (kind=kind, tier=tier, rule_order=order, measure=measure, orientation=singular_orientation_key(info))
 end
@@ -382,8 +468,10 @@ end
 
 Non-adjacent pairs (including mirror images) with s < `separation` and
 touching pairs (coincident, edge, vertex, and touching images) with closeness
-< `singular_closeness` are selected. Tier 1 takes s < `tier1_separation` and
-closeness < `tier1_closeness`; the rest of P is the band, integrated with
+< `singular_closeness` are selected. Tier 1 takes s < `tier1_separation`,
+closeness < `tier1_closeness`, and the touching pairs that fold (a vertex
+contact's far edge within `tier1_closeness`, an edge contact opening below a
+right angle, or at one with closeness below 0.2); the rest of P is the band, integrated with
 tensor 16 below `band_tensor_split` (default 0.25, clamped into the band),
 tensor 8 above it and Duffy 12 for
 touching pairs (rules validated at 1e-4 per block against a float64
