@@ -76,7 +76,8 @@ band pairs (260 random vertex contacts, 117 skewed edge contacts from 20 to
 had a fold distance below 0.13 or an opening of at most 90 degrees (at 90
 degrees, closeness below 0.2), and 7 of the 205 passing vertex contacts are
 promoted with them. On the thin-walled horn of the threshold sweep (4,090
-faces) they promote 21 of its 3,178 band touching pairs and leave P as it was.
+faces) they promote 26 of its 3,341 band touching pairs (22 edge and 4 vertex
+contacts) and leave P as it was (67,688 pairs).
 The golden vectors hold the 11 synthetic pairs that motivated them (three
 folds, eight skewed contacts), now tier 1 and within its gate.
 
