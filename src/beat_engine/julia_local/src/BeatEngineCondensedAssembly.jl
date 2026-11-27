@@ -223,6 +223,7 @@ function assemble_condensed_regular_operators(
 
     indices = cpu_cache === nothing ? collect(element_indices) : cpu_cache.indices
     BeatEngineCore._near_static_check(near_static, mesh, symmetry_mode, indices)
+    BeatEngineCore._near_static_require_singular(near_static, skip_singular)
     p1_count = p1_space.global_dof_count
     dp0_count = dp0_space.global_dof_count
     single_layer = zeros(Complex{T}, p1_count, dp0_count)

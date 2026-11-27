@@ -317,6 +317,7 @@ function assemble_burton_miller_neumann_system_cpu(
 
     indices = cpu_cache === nothing ? collect(element_indices) : cpu_cache.indices
     _near_static_check(near_static, mesh, symmetry_mode, indices)
+    _near_static_require_singular(near_static, skip_singular)
     p1_count = p1_space.global_dof_count
     lhs = zeros(Complex{T}, p1_count, p1_count)
     rhs = zeros(Complex{T}, p1_count, drive_count)

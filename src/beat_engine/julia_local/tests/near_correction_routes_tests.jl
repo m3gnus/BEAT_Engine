@@ -223,9 +223,12 @@ end
     near = B.build_near_correction_cache(mesh, [(1, 40)], 6)
     @test occursin("pass one of them", message(() -> B.assemble_regular_galerkin_operators_cpu(
         mesh, p1, dp0, k, rule; near_static=plan, near_correction_cache=near)))
+    # Without the singular corrections P's touching pairs would stand alone.
+    @test occursin("skip_singular=false", message(() -> B.assemble_regular_galerkin_operators_cpu(
+        mesh, p1, dp0, k, rule; skip_singular=true, near_static=plan)))
     # Beyond the moment cache's k_max.
     @test occursin("exceeds the cache's k_max", message(() -> B.assemble_regular_galerkin_operators_cpu(
-        mesh, p1, dp0, 2k, rule; near_static=plan)))
+        mesh, p1, dp0, 2k, rule; skip_singular=false, singular_order=4, near_static=plan)))
     # Request options.
     options(pairs...) = Dict{String,Any}("near_correction_enabled" => true, pairs...)
     @test B.near_correction_static_options(Dict{String,Any}()) === nothing

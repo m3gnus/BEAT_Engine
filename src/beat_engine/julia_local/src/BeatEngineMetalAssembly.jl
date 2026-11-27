@@ -58,6 +58,7 @@ function _assemble_regular_galerkin_operators_metal_native(
         )
         refusal = _near_static_metal_modes_refusal()
         refusal === nothing || error(refusal)
+        _near_static_require_singular(near_static, skip_singular)
     end
 
     operators = nothing

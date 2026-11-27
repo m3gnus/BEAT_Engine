@@ -125,6 +125,16 @@ function _near_static_check(plan::NearCorrectionStaticPlan, mesh::BoundaryMesh, 
 end
 _near_static_check(::Nothing, mesh, symmetry_mode, indices) = nothing
 
+"""Refuse a plan on an assembly that skips the singular corrections: P's touching
+pairs would be added while the rest of the touching pairs are left out."""
+function _near_static_require_singular(near_static, skip_singular::Bool)
+    near_static !== nothing && skip_singular && error(
+        "The static near correction replaces part of the singular corrections, so it needs them assembled. " *
+        "Assemble with skip_singular=false, or turn the static near correction off.",
+    )
+    return nothing
+end
+
 """A singular cache without the pairs of P under `transform_index` (1 = identity).
 
 Works on `SingularCorrectionCache` and on the CPU image caches (anything with
