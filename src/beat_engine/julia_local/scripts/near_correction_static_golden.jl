@@ -39,21 +39,15 @@ function schema25(m21::Vector{Float64}, terms::Int)
     return out
 end
 
+# The production classification, at the production thresholds; geometric
+# adjacency (synthetic pairs carry no topology) at BEAT's image tolerance.
+const SELECTION = B.NearCorrectionStaticSelection(B.SymmetryTransform[], B.NearCorrectionStaticPair[], 0.5, 0.3, 0.1, 0.15, 0.25)
+
 function classify(test, trial)
-    scale = max(maximum(norm(test[i] - test[mod1(i + 1, 3)]) for i in 1:3),
-                maximum(norm(trial[i] - trial[mod1(i + 1, 3)]) for i in 1:3))
-    info = B.geometric_adjacency_info(test, trial; tolerance=1e-10 * scale)
-    kind = info.kind == :coincident ? 1 : info.kind == :edge_adjacent ? 2 : info.kind == :vertex_adjacent ? 3 : 0
-    if kind == 0
-        measure = B.near_correction_triangle_distance(test, trial).distance / scale
-        tier = measure < 0.1 ? 1 : measure < 0.5 ? 2 : 0
-        order = tier == 1 ? 0 : measure < 0.25 ? 16 : 8
-        return (kind=kind, orientation=(0, 0, 0, 0, 0), measure=measure, tier=tier, rule_order=order)
-    end
-    flags(idx) = (1 in idx, 2 in idx, 3 in idx)
-    measure = B.near_correction_pair_closeness(test, trial, flags(info.test_vertices), flags(info.trial_vertices))
-    tier = measure < 0.15 ? 1 : measure < 0.3 ? 2 : 0
-    return (kind=kind, orientation=B.singular_orientation_key(info), measure=measure, tier=tier, rule_order=tier == 1 ? 0 : 12)
+    info = B.geometric_adjacency_info(test, trial; tolerance=1e-8)
+    class = B.near_correction_static_classify(test, trial, info, SELECTION)
+    class === nothing && return (kind=0, orientation=(0, 0, 0, 0, 0), measure=Inf, tier=0, rule_order=0)
+    return class
 end
 
 const KIND_NAME = Dict(0 => "regular", 1 => "coincident", 2 => "edge_adjacent", 3 => "vertex_adjacent")
@@ -313,8 +307,9 @@ function main(output)
             "bases" => "phi_i, psi_j: P1 hat functions of the vertices in the listed order",
             "note" => "the r^(n-3) moments of n = 1 have coefficient 0 about k0 = 0 and are recorded as 0",
         ),
-        "classification" => Dict("separation" => 0.5, "singular_closeness" => 0.3,
-                                 "tier1_separation" => 0.1, "tier1_closeness" => 0.15, "band_tensor_split" => 0.25),
+        "classification" => Dict("separation" => SELECTION.separation, "singular_closeness" => SELECTION.singular_closeness,
+                                 "tier1_separation" => SELECTION.tier1_separation, "tier1_closeness" => SELECTION.tier1_closeness,
+                                 "band_tensor_split" => SELECTION.band_tensor_split),
         "reference_method" => "exact inner integrals (Wilton/Graglia recursions), adaptive outer Gauss-Kronrod 7/15 " *
             "panels, estimated tolerance 1e-11, contact floor 1e-9 of the smaller face height",
         "pairs" => records,

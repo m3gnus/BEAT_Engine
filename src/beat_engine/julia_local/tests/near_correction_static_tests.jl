@@ -163,23 +163,17 @@ end
 end
 
 """Every ordered pair, every transform, classified without the spatial search."""
-function exhaustive_selection(mesh, mode; separation=0.5, singular_closeness=0.3)
+function exhaustive_selection(mesh, mode)
     transforms = collect(B.symmetry_transforms(mode; include_identity=true))
+    thresholds = B.NearCorrectionStaticSelection(B.SymmetryTransform[], B.NearCorrectionStaticPair[], 0.5, 0.3, 0.1, 0.15, 0.25)
     found = Dict{Tuple{Int,Int,Int},Tuple{Int,Float64}}()
     for (t, transform) in enumerate(transforms), i in eachindex(mesh.faces), j in eachindex(mesh.faces)
-        test = mesh.face_vertices[i]
-        trial = B.reflect_vertices(transform, mesh.face_vertices[j])
+        test = map(v -> SVector{3,Float64}(v), mesh.face_vertices[i])
+        trial = map(v -> SVector{3,Float64}(v), B.reflect_vertices(transform, mesh.face_vertices[j]))
         info = t == 1 ? B.adjacency_info(mesh.faces[i], mesh.faces[j]) :
             B.geometric_adjacency_info(test, trial; tolerance=1e-8)
-        if info.kind == :regular
-            dmax = max(B._near_static_diameter(test), B._near_static_diameter(trial))
-            s = B.near_correction_triangle_distance(test, trial).distance / dmax
-            s < separation && (found[(t, i, j)] = (0, s))
-        else
-            flags(v) = (1 in v, 2 in v, 3 in v)
-            c = B.near_correction_pair_closeness(test, trial, flags(info.test_vertices), flags(info.trial_vertices))
-            c < singular_closeness && (found[(t, i, j)] = (B._near_static_kind(info), c))
-        end
+        class = near_correction_static_classify(test, trial, info, thresholds)
+        class === nothing || (found[(t, i, j)] = (class.kind, class.measure))
     end
     return found
 end
@@ -214,8 +208,9 @@ end
     @test any(p -> p.kind != 0 && p.tier == 1, selection.pairs)
     # Zero thresholds select nothing; inconsistent tiers are refused.
     @test isempty(near_correction_static_selection(slab_mesh(), :off; separation=0.0, singular_closeness=0.0,
-        tier1_separation=0.0, tier1_closeness=0.0).pairs)
+        tier1_separation=0.0, tier1_closeness=0.0, band_tensor_split=0.0).pairs)
     @test_throws ErrorException near_correction_static_selection(slab_mesh(), :off; tier1_separation=0.6)
+    @test_throws ErrorException near_correction_static_selection(slab_mesh(), :off; band_tensor_split=0.7)
     @test_throws ErrorException near_correction_static_selection(slab_mesh(), :off; tier1_closeness=0.4)
 end
 
@@ -242,7 +237,9 @@ end
             (rules[index].test_points, rules[index].trial_points, rules[index].weights)
         end
         for (tier, order, tolerance) in ((1, 0, 1e-6), (2, kind == 0 ? 16 : 12, 1e-4))
-            for convention in (NEGATIVE_TIME_PHASOR, POSITIVE_TIME_PHASOR), k in (0.3, 3.0, 30.0)
+            # Up to k * reach = 11.5, near the real band's limit (about 50 terms).
+            reach = maximum(norm(a - b) for a in test, b in trial)
+            for convention in (NEGATIVE_TIME_PHASOR, POSITIVE_TIME_PHASOR), k in (0.3, 3.0, 30.0, 11.5 / reach)
                 with_phasor_convention(convention) do
                     signed_k = outgoing_wavenumber(k)
                     cache = pair_cache(test, trial, nx, ny, kind, orientation, tier, order, k)
@@ -265,9 +262,82 @@ end
     @test_throws ErrorException near_correction_static_blocks(cache, 1, 3.1)
 end
 
+"""Static moments (n = 0) of a separated pair by graded composite quadrature.
+
+Both faces are split four ways, recursively, until each leaf pair is at least
+`eta` times its larger diameter apart; each leaf pair then gets a conical
+tensor rule of order `order` per face, with the parent faces' P1 bases. An
+algorithm independent of the exact inner integrals.
+"""
+function graded_static_moments(test, trial, nx, ny; eta=1.5, order=6, depth=9)
+    rule = B.tensor_triangle_rule(Float64, order)
+    reference = (SVector(0.0, 0.0), SVector(1.0, 0.0), SVector(0.0, 1.0))
+    jac = norm(cross(test[2] - test[1], test[3] - test[1])) * norm(cross(trial[2] - trial[1], trial[3] - trial[1])) / (4pi)
+    m = zeros(21)
+    refarea2(t) = abs((t[2][1] - t[1][1]) * (t[3][2] - t[1][2]) - (t[3][1] - t[1][1]) * (t[2][2] - t[1][2]))
+    children(t) = ((t[1], (t[1] + t[2]) / 2, (t[1] + t[3]) / 2), ((t[1] + t[2]) / 2, t[2], (t[2] + t[3]) / 2),
+                   ((t[1] + t[3]) / 2, (t[2] + t[3]) / 2, t[3]), ((t[1] + t[2]) / 2, (t[2] + t[3]) / 2, (t[1] + t[3]) / 2))
+    physical(face, t) = map(p -> B.local_to_global(face, p), t)
+    function leaf(ta, tb)
+        wa = refarea2(ta); wb = refarea2(tb)
+        for (pa, w1) in zip(rule.points, rule.weights), (pb, w2) in zip(rule.points, rule.weights)
+            ra = ta[1] + pa[1] * (ta[2] - ta[1]) + pa[2] * (ta[3] - ta[1])
+            rb = tb[1] + pb[1] * (tb[2] - tb[1]) + pb[2] * (tb[3] - tb[1])
+            x = B.local_to_global(test, ra); y = B.local_to_global(trial, rb)
+            delta = y - x; r = norm(delta)
+            w = w1 * w2 * wa * wb * jac
+            phi = B.p1_values(ra); psi = B.p1_values(rb)
+            for i in 1:3
+                m[9 + i] += w * phi[i] * (-dot(delta, nx)) / r^3
+                for j in 1:3
+                    m[3(i - 1) + j] += w * phi[i] * psi[j] * dot(delta, ny) / r^3
+                    m[12 + 3(i - 1) + j] += w * phi[i] * psi[j] / r
+                end
+            end
+        end
+    end
+    function visit(ta, tb, level)
+        A = physical(test, ta); Bt = physical(trial, tb)
+        da = B._near_static_diameter(A); db = B._near_static_diameter(Bt)
+        if B.near_correction_triangle_distance(A, Bt).distance >= eta * max(da, db) || level >= depth
+            leaf(ta, tb)
+        elseif da > 1.5db
+            foreach(c -> visit(c, tb, level + 1), children(ta))
+        elseif db > 1.5da
+            foreach(c -> visit(ta, c, level + 1), children(tb))
+        else
+            for c in children(ta), d in children(tb)
+                visit(c, d, level + 1)
+            end
+        end
+    end
+    visit(reference, reference, 0)
+    return m
+end
+
+@testset "static near correction: tier 1 separated pairs against graded quadrature" begin
+    test = (V3(0, 0, 0), V3(0.08, 0, 0), V3(0.028, 0.065, 0))
+    cases = (
+        # Parallel walls overlapping at s = 0.03, and a tilted neighbour across a gap at s = 0.02.
+        (map(v -> v + V3(0.01, 0.005, 0.0024), (test[1], test[3], test[2])), 1e-6),
+        ((V3(0.07, -0.0016, 0.0), V3(0.0, -0.0016, 0.0), V3(0.035, -0.05, 0.03)), 1e-6),
+    )
+    for (trial, tolerance) in cases
+        nx = face_normal(test); ny = face_normal(trial)
+        exact = B.near_correction_static_pair_moments(test, trial, nx, ny, 0, (0, 0, 0, 0, 0), 1, 0, 1)
+        graded = graded_static_moments(test, trial, nx, ny)
+        scale = max(B._near_static_diameter(test), B._near_static_diameter(trial))
+        @test norm(exact[13:21] .- graded[13:21]) <= tolerance * norm(graded[13:21])
+        @test norm(exact[1:12] .- graded[1:12]) <= tolerance * max(norm(graded[1:12]), norm(graded[13:21]) / scale)
+    end
+end
+
 const GOLDEN = joinpath(@__DIR__, "fixtures", "near_correction_static_golden.json")
 
 @testset "static near correction: golden pair vectors" begin
+    manifest = JSON.parsefile(joinpath(@__DIR__, "fixtures", "manifest.json"))
+    entry = only(filter(f -> f["file"] == basename(GOLDEN), manifest["fixtures"]))
+    @test bytes2hex(open(sha256, GOLDEN)) == entry["sha256"]
     golden = JSON.parsefile(GOLDEN)
     @test golden["schema"] == "near-correction-static-golden"
     @test golden["values_per_term"] == 25
@@ -278,6 +348,12 @@ const GOLDEN = joinpath(@__DIR__, "fixtures", "near_correction_static_golden.jso
     tier_errors = Dict(1 => 0.0, 2 => 0.0)
     known_gaps = 0
     checked = 0
+    recomputed = 0
+    c = golden["classification"]
+    selection = B.NearCorrectionStaticSelection(B.SymmetryTransform[], B.NearCorrectionStaticPair[],
+        c["separation"], c["singular_closeness"], c["tier1_separation"], c["tier1_closeness"], c["band_tensor_split"])
+    @test (c["separation"], c["singular_closeness"], c["tier1_separation"], c["tier1_closeness"], c["band_tensor_split"]) ==
+        (0.5, 0.3, 0.1, 0.15, 0.25)
     for record in golden["pairs"]
         test = tri(record["test"]); trial = tri(record["trial"])
         nx = vec3(record["test_normal"]); ny = vec3(record["trial_normal"])
@@ -293,12 +369,11 @@ const GOLDEN = joinpath(@__DIR__, "fixtures", "near_correction_static_golden.jso
         end
         # Classification is reproducible from the geometry.
         scale = max(B._near_static_diameter(test), B._near_static_diameter(trial))
-        info = B.geometric_adjacency_info(test, trial; tolerance=1e-10 * scale)
-        @test B._near_static_kind(info) == kind
-        measure = kind == 0 ? B.near_correction_triangle_distance(test, trial).distance / scale :
-            B.near_correction_pair_closeness(test, trial, (1 in info.test_vertices, 2 in info.test_vertices, 3 in info.test_vertices),
-                (1 in info.trial_vertices, 2 in info.trial_vertices, 3 in info.trial_vertices))
-        @test measure ≈ record["measure"] rtol = 1e-12
+        info = B.geometric_adjacency_info(test, trial; tolerance=1e-8)
+        class = near_correction_static_classify(test, trial, info, selection)
+        @test class !== nothing && class.kind == kind && class.tier == tier && class.rule_order == record["rule_order"] &&
+            class.orientation == orientation
+        @test class.measure ≈ record["measure"] rtol = 1e-12
         # Production moments (the pair's own tier and rule) against the reference.
         # A record flagged `exceeds_tier_gate` is a known gap of the
         # classification (a fold the vertex-based closeness does not see, or a
@@ -333,13 +408,21 @@ const GOLDEN = joinpath(@__DIR__, "fixtures", "near_correction_static_golden.jso
             known_gap || (tier_errors[tier] = max(tier_errors[tier], error))
             known_gap || @test error < gate
         end
-        # Where the independent check converged, it agrees with the reference.
+        # Where the independent check converged, it agrees with the reference;
+        # every fifth tensor check is recomputed here.
         if record["check"]["method"] != "none" && record["check"]["rule_agreement"] < 1e-9
             @test record["check"]["reference_difference"] < 1e-8
             checked += 1
+            if record["check"]["method"] == "tensor_40_48" && checked % 5 == 0
+                m40 = B._near_static_tensor_moments(test, trial, nx, ny, B.tensor_triangle_rule(Float64, 40), terms)
+                reference21 = vcat([reference[25n+1:25n+21] for n in 0:(terms - 1)]...)
+                @test norm(m40 .- reference21) < 1e-8 * norm(reference21)
+                recomputed += 1
+            end
         end
     end
     @test checked >= 40
+    @test recomputed >= 3
     @test known_gaps <= 15
     @info "golden pair vectors: largest block error" tier1 = tier_errors[1] band = tier_errors[2] known_gaps checked
 end
@@ -381,6 +464,41 @@ end
             end
         end
     end
+    # A Float32 mesh (the source driver's) gives the kernel's blocks too,
+    # coincident pairs included: its normals are tilted by about 1e-8.
+    mesh64 = slab_mesh(n=3)
+    mesh32 = BoundaryMesh([SVector{3,Float32}(v) for v in mesh64.vertices], mesh64.faces, mesh64.physical_tags)
+    selection = near_correction_static_selection(mesh32, :off)
+    cache = build_near_correction_static_moments(mesh32, selection; k_max=30.0)
+    duffy_base = Dict(k => B.duffy_rule(Float64, 24, k) for k in (:coincident, :edge_adjacent, :vertex_adjacent))
+    coincident_checked = 0
+    regular_checked = 0
+    for (index, pair) in enumerate(selection.pairs)
+        if pair.kind == 0 && pair.measure >= 0.1
+            regular_checked < 30 || continue
+            regular_checked += 1
+        elseif pair.kind != B.NEAR_STATIC_KIND_COINCIDENT
+            continue
+        end
+        test = map(v -> SVector{3,Float64}(v), mesh32.face_vertices[pair.test_index])
+        trial = map(v -> SVector{3,Float64}(v), mesh32.face_vertices[pair.trial_index])
+        nx = SVector{3,Float64}(mesh32.normals[pair.test_index]); ny = SVector{3,Float64}(mesh32.normals[pair.trial_index])
+        rule = if pair.kind == 0
+            B._beat_cpu_tensor_product_rule(B.tensor_triangle_rule(Float64, 40))
+        else
+            rules = B.DuffyRule{Float64}[]
+            i = B.rule_for_singular_orientation!(rules, Dict{NTuple{5,Int},Int}(), duffy_base, B.near_correction_static_adjacency(pair))
+            (rules[i].test_points, rules[i].trial_points, rules[i].weights)
+        end
+        reference = kernel_blocks(test, trial, nx, ny, 3.0, rule...)
+        A, C = bm_blocks(near_correction_static_blocks(cache, index, 3.0), 3.0)
+        Ar, Cr = bm_blocks(reference, 3.0)
+        @test relative(A, Ar) < 1e-4
+        @test relative(C, Cr) < 1e-4
+        pair.kind == B.NEAR_STATIC_KIND_COINCIDENT && (coincident_checked += 1)
+    end
+    @test coincident_checked > 0 && regular_checked > 0
+
     # A frequency range beyond the real band is refused with the remedy.
     mesh = slab_mesh()
     selection = near_correction_static_selection(mesh, :off)
@@ -388,7 +506,7 @@ end
     @test_throws ErrorException build_near_correction_static_moments(mesh, selection; k_max=-1.0)
     # An empty selection builds an empty cache.
     empty = near_correction_static_selection(mesh, :off; separation=0.0, singular_closeness=0.0,
-        tier1_separation=0.0, tier1_closeness=0.0)
+        tier1_separation=0.0, tier1_closeness=0.0, band_tensor_split=0.0)
     @test isempty(build_near_correction_static_moments(mesh, empty; k_max=10.0).data)
 end
 

@@ -30,11 +30,14 @@ Both measures are scale-free. The diameter of a face is its longest edge.
 The identity domain uses the mesh topology (shared vertex indices), as the
 singular cache does. Mirror images (`x`, `xy`, `ground`) are classified with
 `geometric_adjacency_info` at an absolute tolerance of 1e-8, the criterion the
-image singular caches route by, so a pair near a symmetry plane is touching or
-separated here exactly as it is in the assembly.
+image singular caches route by. (Those caches first gather candidates by
+rounding vertices to 1e-8 cells, so two vertices within 1e-8 of each other
+across a cell boundary are touching here but not there; that needs an
+unsnapped, non-conforming mesh.)
 
 `near_correction_static_selection(mesh, symmetry_mode; separation=0.5,
-singular_closeness=0.3, tier1_separation=0.1, tier1_closeness=0.15)` returns
+singular_closeness=0.3, tier1_separation=0.1, tier1_closeness=0.15,
+band_tensor_split=0.25, image_tolerance=1e-8)` returns
 the set P of ordered pairs (each with its transform), in two tiers:
 
 | Tier | Pairs | Integration |
@@ -93,7 +96,7 @@ sign of k.
 **Term count.** A pair with `x = k_max * reach` (reach: the largest
 vertex-to-vertex distance of the two faces) keeps the smallest `N > x` terms
 whose omitted tail `x^N/(N-1)!/(1 - x/N)` is below 1e-9 of the static term.
-**One real band** about k0 = 0 covers `k_max * reach <= 12`: at most about 48
+**One real band** about k0 = 0 covers `k_max * reach <= 12`: at most 51
 terms, and series cancellation below `exp(12) x 1e-16`, about 2e-11. Beyond it
 the build refuses, naming the remedy; complex bands about k0 != 0 are not
 implemented. `near_correction_static_blocks` refuses `|k| > k_max`.
@@ -127,7 +130,9 @@ cancellation-free form on whichever side of the edge's foot `rho0` lies; an
 edge line through `rho0` contributes no angle; `|d|` below 1e-12 of the face
 size is the plane itself.
 
-The outer integral runs over fans of the test face anchored where the
+Heights are measured along the face's own unit normal (on the side of the
+given one), so a normal carried in Float32 cannot move the face's own points
+off its plane. The outer integral runs over fans of the test face anchored where the
 integrand is singular: the third vertex for an edge contact (the contact edge
 opposite it, approached with `v = 1 - (1 - s)^2` so the edge-log becomes
 `t log t`), the shared vertex for a vertex contact, the centroid for a
@@ -139,8 +144,8 @@ for the `r^-3` moments to the larger of their size and `Mg` over the
 diameter), and never below a contact floor of 1e-6 of the smaller face
 height. A floor of 1e-4 leaves up to 3e-6 on a vertex contact folded over a
 sliver; at 1e-6 every tier 1 golden pair is within 5e-8 of its reference.
-Terms n >= 1 are integrated once more on the final panels with the embedded
-7-point Gauss rule.
+Terms n >= 1 are integrated once more on the final panels with the
+Kronrod 15 rule.
 
 ## Golden pair vectors
 
@@ -169,4 +174,5 @@ every pair of P, largest first on all Julia threads, and returns a
 curl and normal products the contraction needs, and `build_seconds` (wall),
 `tier1_seconds` and `band_seconds` (summed over threads), tier 1 panel
 counts, panels left at the contact floor and pairs whose estimate did not
-converge within 4,000 panels.
+converge within 4,000 panels. Faces without area are refused, naming the
+face.

@@ -14,6 +14,7 @@ export near_correction_order_for_ratio,
     near_correction_pairs,
     near_correction_static_selection,
     near_correction_static_counts,
+    near_correction_static_classify,
     near_correction_triangle_distance,
     near_correction_pair_closeness,
     NearCorrectionStaticPair,
@@ -69,6 +70,30 @@ function near_correction_selection(config, mesh::BoundaryMesh{T}, symmetry_mode:
     )
 end
 
+"""Call `visit(i, j)` for every trial point j in the 27 cells around test point i.
+
+Points are bucketed in cubes of edge `cell`; a caller whose candidate pairs
+lie within `cell` of each other sees all of them.
+"""
+function _near_correction_bucket_pairs(visit, test_points, trial_points, cell)
+    buckets = Dict{NTuple{3,Int},Vector{Int}}()
+    cell_of(point) = (Int(floor(point[1] / cell)), Int(floor(point[2] / cell)), Int(floor(point[3] / cell)))
+    for index in eachindex(trial_points)
+        push!(get!(() -> Int[], buckets, cell_of(trial_points[index])), index)
+    end
+    for test_index in eachindex(test_points)
+        base = cell_of(test_points[test_index])
+        for dx in -1:1, dy in -1:1, dz in -1:1
+            neighbours = get(buckets, (base[1] + dx, base[2] + dy, base[3] + dz), nothing)
+            neighbours === nothing && continue
+            for trial_index in neighbours
+                visit(test_index, trial_index)
+            end
+        end
+    end
+    return nothing
+end
+
 """Face pairs within `cutoff` combined face radii, optionally across a mirror.
 
 With `transform === nothing` this is the self-domain search and a face is never
@@ -82,46 +107,26 @@ function near_correction_pairs(
     top_order::Int,
     transform,
 ) where {T<:AbstractFloat}
-    face_count = length(mesh.faces)
     trial_centroids = transform === nothing ? mesh.centroids :
         [reflect_point(transform, centroid) for centroid in mesh.centroids]
 
     # Cell edge equals the largest search radius any pair can ask for, so the
     # 27-cell neighbourhood of a face is guaranteed to hold every candidate.
     cell = cutoff * 2 * maximum(radii)
-    buckets = Dict{NTuple{3,Int},Vector{Int}}()
-    cell_of(point) = (
-        Int(floor(point[1] / cell)),
-        Int(floor(point[2] / cell)),
-        Int(floor(point[3] / cell)),
-    )
-    for index in 1:face_count
-        push!(get!(() -> Int[], buckets, cell_of(trial_centroids[index])), index)
-    end
-
     pairs = Tuple{Int,Int,Int}[]
-    for test_index in 1:face_count
-        base = cell_of(mesh.centroids[test_index])
-        test_centroid = mesh.centroids[test_index]
-        test_radius = radii[test_index]
-        for dx in -1:1, dy in -1:1, dz in -1:1
-            neighbours = get(buckets, (base[1] + dx, base[2] + dy, base[3] + dz), nothing)
-            neighbours === nothing && continue
-            for trial_index in neighbours
-                transform === nothing && trial_index == test_index && continue
-                scale = test_radius + radii[trial_index]
-                scale > 0 || continue
-                ratio = norm(test_centroid - trial_centroids[trial_index]) / scale
-                ratio <= cutoff || continue
-                # Coincident and adjacent pairs already carry a Duffy
-                # correction; the cache builder drops them either way, but
-                # skipping the self-domain ones here keeps the list small.
-                transform === nothing &&
-                    elements_are_adjacent(mesh.faces[test_index], mesh.faces[trial_index]) &&
-                    continue
-                push!(pairs, (test_index, trial_index, near_correction_order_for_ratio(ratio, top_order)))
-            end
-        end
+    _near_correction_bucket_pairs(mesh.centroids, trial_centroids, cell) do test_index, trial_index
+        transform === nothing && trial_index == test_index && return
+        scale = radii[test_index] + radii[trial_index]
+        scale > 0 || return
+        ratio = norm(mesh.centroids[test_index] - trial_centroids[trial_index]) / scale
+        ratio <= cutoff || return
+        # Coincident and adjacent pairs already carry a Duffy
+        # correction; the cache builder drops them either way, but
+        # skipping the self-domain ones here keeps the list small.
+        transform === nothing &&
+            elements_are_adjacent(mesh.faces[test_index], mesh.faces[trial_index]) &&
+            return
+        push!(pairs, (test_index, trial_index, near_correction_order_for_ratio(ratio, top_order)))
     end
     return isempty(pairs) ? nothing : pairs
 end
@@ -347,6 +352,32 @@ function near_correction_static_adjacency(pair::NearCorrectionStaticPair)
     return (kind=:regular, test_vertices=(), trial_vertices=())
 end
 
+"""Classify one pair of the static scheme by the thresholds of `selection`.
+
+`info` is the pair's adjacency (`adjacency_info` for the identity,
+`geometric_adjacency_info` for an image or loose geometry). Returns nothing
+outside P, else (kind, tier, rule_order, measure, orientation).
+"""
+function near_correction_static_classify(test, trial, info, selection::NearCorrectionStaticSelection)
+    kind = _near_static_kind(info)
+    if kind == NEAR_STATIC_KIND_REGULAR
+        dmax = max(_near_static_diameter(test), _near_static_diameter(trial))
+        measure = Float64(near_correction_triangle_distance(test, trial).distance / dmax)
+        measure < selection.separation || return nothing
+        tier = measure < selection.tier1_separation ? NEAR_STATIC_TIER_EXACT : NEAR_STATIC_TIER_BAND
+        order = tier == NEAR_STATIC_TIER_EXACT ? 0 :
+            measure < selection.band_tensor_split ? NEAR_STATIC_BAND_TENSOR_CLOSE : NEAR_STATIC_BAND_TENSOR_FAR
+        return (kind=kind, tier=tier, rule_order=order, measure=measure, orientation=(0, 0, 0, 0, 0))
+    end
+    measure = near_correction_pair_closeness(
+        test, trial, _near_static_shared_flags(info.test_vertices), _near_static_shared_flags(info.trial_vertices),
+    )
+    measure < selection.singular_closeness || return nothing
+    tier = measure < selection.tier1_closeness ? NEAR_STATIC_TIER_EXACT : NEAR_STATIC_TIER_BAND
+    order = tier == NEAR_STATIC_TIER_EXACT ? 0 : NEAR_STATIC_BAND_DUFFY
+    return (kind=kind, tier=tier, rule_order=order, measure=measure, orientation=singular_orientation_key(info))
+end
+
 """Select the static scheme's two-tier pair set P.
 
 Non-adjacent pairs (including mirror images) with s < `separation` and
@@ -378,6 +409,8 @@ function near_correction_static_selection(
     tier1_separation <= separation || error("near_correction_static_selection: tier1_separation must not exceed separation.")
     tier1_closeness <= singular_closeness ||
         error("near_correction_static_selection: tier1_closeness must not exceed singular_closeness.")
+    isfinite(band_tensor_split) && tier1_separation <= band_tensor_split <= max(separation, tier1_separation) ||
+        error("near_correction_static_selection: band_tensor_split must lie between tier1_separation and separation.")
     mode = normalized_symmetry_mode(symmetry_mode)
     transforms = SymmetryTransform[symmetry_transforms(mode; include_identity=true)...]
     face_count = length(mesh.faces)
@@ -396,49 +429,21 @@ function near_correction_static_selection(
     reach = Float64(separation) * maximum(diameters)
     cell = 2 * maximum(radii) + reach
     cell > 0 || return selection
-    cell_of(point) = (Int(floor(point[1] / cell)), Int(floor(point[2] / cell)), Int(floor(point[3] / cell)))
 
     for (transform_index, transform) in enumerate(transforms)
         identity = transform_index == 1
         trial_vertices = identity ? vertices : [reflect_vertices(transform, v) for v in vertices]
         trial_centroids = identity ? centroids : [reflect_point(transform, c) for c in centroids]
-        buckets = Dict{NTuple{3,Int},Vector{Int}}()
-        for j in 1:face_count
-            push!(get!(() -> Int[], buckets, cell_of(trial_centroids[j])), j)
-        end
-        for i in 1:face_count
-            base = cell_of(centroids[i])
-            for dx in -1:1, dy in -1:1, dz in -1:1
-                neighbours = get(buckets, (base[1] + dx, base[2] + dy, base[3] + dz), nothing)
-                neighbours === nothing && continue
-                for j in neighbours
-                    dmax = max(diameters[i], diameters[j])
-                    norm(centroids[i] - trial_centroids[j]) - radii[i] - radii[j] <= separation * dmax || continue
-                    info = identity ? adjacency_info(mesh.faces[i], mesh.faces[j]) :
-                        geometric_adjacency_info(vertices[i], trial_vertices[j]; tolerance=Float64(image_tolerance))
-                    kind = _near_static_kind(info)
-                    if kind == NEAR_STATIC_KIND_REGULAR
-                        measure = near_correction_triangle_distance(vertices[i], trial_vertices[j]).distance / dmax
-                        measure < separation || continue
-                        tier = measure < tier1_separation ? NEAR_STATIC_TIER_EXACT : NEAR_STATIC_TIER_BAND
-                        order = tier == NEAR_STATIC_TIER_EXACT ? 0 :
-                            measure < band_tensor_split ? NEAR_STATIC_BAND_TENSOR_CLOSE : NEAR_STATIC_BAND_TENSOR_FAR
-                        push!(pairs, NearCorrectionStaticPair(i, j, transform_index, kind, tier, order, measure, (0, 0, 0, 0, 0)))
-                    else
-                        measure = near_correction_pair_closeness(
-                            vertices[i], trial_vertices[j],
-                            _near_static_shared_flags(info.test_vertices),
-                            _near_static_shared_flags(info.trial_vertices),
-                        )
-                        measure < singular_closeness || continue
-                        tier = measure < tier1_closeness ? NEAR_STATIC_TIER_EXACT : NEAR_STATIC_TIER_BAND
-                        order = tier == NEAR_STATIC_TIER_EXACT ? 0 : NEAR_STATIC_BAND_DUFFY
-                        push!(pairs, NearCorrectionStaticPair(
-                            i, j, transform_index, kind, tier, order, measure, singular_orientation_key(info),
-                        ))
-                    end
-                end
-            end
+        _near_correction_bucket_pairs(centroids, trial_centroids, cell) do i, j
+            dmax = max(diameters[i], diameters[j])
+            norm(centroids[i] - trial_centroids[j]) - radii[i] - radii[j] <= separation * dmax || return
+            info = identity ? adjacency_info(mesh.faces[i], mesh.faces[j]) :
+                geometric_adjacency_info(vertices[i], trial_vertices[j]; tolerance=Float64(image_tolerance))
+            class = near_correction_static_classify(vertices[i], trial_vertices[j], info, selection)
+            class === nothing && return
+            push!(pairs, NearCorrectionStaticPair(
+                i, j, transform_index, class.kind, class.tier, class.rule_order, class.measure, class.orientation,
+            ))
         end
     end
     sort!(pairs; by=pair -> (pair.transform, pair.test_index, pair.trial_index))

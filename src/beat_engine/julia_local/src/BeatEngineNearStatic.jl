@@ -40,8 +40,7 @@ const NEAR_STATIC_MOMENT_STRIDE = 21
 # The first omitted Taylor term is below this, relative to the static term.
 const NEAR_STATIC_TERM_TOLERANCE = 1.0e-9
 const NEAR_STATIC_MAX_TERMS = 60
-# One real band about k0 = 0 covers k * reach up to this: at most about 48
-# terms, and series cancellation of exp(12) x 1e-16, about 2e-11 of the static
+# One real band about k0 = 0 covers k * reach up to this: at most 51 terms, and series cancellation of exp(12) x 1e-16, about 2e-11 of the static
 # term.
 const NEAR_STATIC_REAL_BAND_LIMIT = 12.0
 const _NEAR_STATIC_INV_4PI = 1 / (4 * pi)
@@ -87,8 +86,13 @@ function _near_static_plane(vertices::NTuple{3,SVector{3,Float64}}, normal::SVec
     lengths = ntuple(e -> norm(ends[e] - starts[e]), 3)
     tangents = ntuple(e -> (ends[e] - starts[e]) / lengths[e], 3)
     outward = ntuple(e -> cross(tangents[e], oriented), 3)
+    # Heights are measured along the face's own unit normal (on the side of the
+    # given one): a normal carried in Float32 is tilted by about 1e-8, which
+    # would put points of the face itself off its plane and turn the in-plane
+    # solid angle 0 into +-2 pi.
+    plane_normal = dot(oriented, normal) >= 0 ? oriented : -oriented
     return _NearStaticPlane(
-        vertices[1], normalize(normal), starts, tangents, lengths, outward,
+        vertices[1], plane_normal, starts, tangents, lengths, outward,
         surface_gradients(vertices), 1.0e-12 * maximum(lengths),
     )
 end
@@ -447,8 +451,9 @@ end
 
 Their inner integrals are exact as well, and their outer integrands are
 smoother than the static one's (r^(n-1) for n >= 1 and d r^(n-3) for n >= 2
-vanish or stay bounded at contact), so the embedded 7-point Gauss rule per
-direction on the final panels resolves them.
+vanish or stay bounded at contact), so the final panels' Kronrod 15 rule
+resolves them. Their weights reach about exp(k reach) near the band limit,
+which the embedded Gauss 7 rule alone does not resolve on an edge contact.
 """
 function _near_static_higher_terms!(
     moments::Vector{Float64}, panels::Vector{_NearStaticPanel}, fans::Vector{_NearStaticFan},
@@ -457,19 +462,19 @@ function _near_static_higher_terms!(
 )
     rule = _NEAR_STATIC_KRONROD
     work = _NearStaticInnerWork(terms)
-    gauss_nodes = (2, 4, 6, 8, 10, 12, 14)
+    nodes = 1:15
     @inbounds for panel in panels
         fan = fans[panel.fan]
         du = panel.u1 - panel.u0
         dv = panel.v1 - panel.v0
         scale = 2 * test_area * fan.jacobian * du * dv * _NEAR_STATIC_INV_4PI
-        for iv in gauss_nodes
+        for iv in nodes
             radial = panel.v0 + dv * rule.nodes[iv]
             jacobian_v = _near_static_fan_radial(fan, radial)[2]
-            for iu in gauss_nodes
+            for iu in nodes
                 u = panel.u0 + du * rule.nodes[iu]
                 reference = _near_static_fan_point(fan, u, radial)
-                weight = rule.gauss[iu] * rule.gauss[iv] * jacobian_v * scale
+                weight = rule.kronrod[iu] * rule.kronrod[iv] * jacobian_v * scale
                 _near_static_add_exact_point!(
                     moments, work, plane, local_to_global(test, reference), p1_values(reference),
                     weight, test_normal, 1, terms - 1,
@@ -854,6 +859,12 @@ function build_near_correction_static_moments(
     curl_products = Vector{SMatrix{3,3,Float64,9}}(undef, count)
     normal_products = zeros(count)
     for (index, pair) in enumerate(pairs)
+        for face in (pair.test_index, pair.trial_index)
+            mesh.areas[face] > 0 && all(isfinite, mesh.normals[face]) || error(
+                "Face $(face) of the mesh has no area, so the near-field moments of its pairs cannot be integrated. " *
+                "Remove degenerate triangles from the mesh, or turn the static near correction off.",
+            )
+        end
         test, trial, nx, ny, transform = _near_static_pair_faces(mesh, selection, pair)
         reach[index] = maximum(norm(a - b) for a in test, b in trial)
         test_curls = surface_curls(mesh.face_vertices[pair.test_index], mesh.normals[pair.test_index])
@@ -881,15 +892,17 @@ function build_near_correction_static_moments(
 
     tensor_rules = Dict(order => tensor_triangle_rule(Float64, order)
                         for order in (NEAR_STATIC_BAND_TENSOR_CLOSE, NEAR_STATIC_BAND_TENSOR_FAR))
-    duffy_base = Dict(kind => duffy_rule(Float64, NEAR_STATIC_BAND_DUFFY, kind)
-                      for kind in (:coincident, :edge_adjacent, :vertex_adjacent))
+    # Remapped Duffy rules per (order, orientation), from one base set per order.
     duffy_rules = Dict{Tuple{Int,NTuple{5,Int}},DuffyRule{Float64}}()
-    rule_list = DuffyRule{Float64}[]
-    rule_indices = Dict{NTuple{5,Int},Int}()
+    duffy_sets = Dict{Int,Any}()
     for pair in pairs
         pair.tier == NEAR_STATIC_TIER_BAND && pair.kind != NEAR_STATIC_KIND_REGULAR || continue
         haskey(duffy_rules, (pair.rule_order, pair.orientation)) && continue
-        index = rule_for_singular_orientation!(rule_list, rule_indices, duffy_base, near_correction_static_adjacency(pair))
+        base, rule_list, rule_indices = get!(duffy_sets, pair.rule_order) do
+            (Dict(kind => duffy_rule(Float64, pair.rule_order, kind) for kind in (:coincident, :edge_adjacent, :vertex_adjacent)),
+             DuffyRule{Float64}[], Dict{NTuple{5,Int},Int}())
+        end
+        index = rule_for_singular_orientation!(rule_list, rule_indices, base, near_correction_static_adjacency(pair))
         duffy_rules[(pair.rule_order, pair.orientation)] = rule_list[index]
     end
 
