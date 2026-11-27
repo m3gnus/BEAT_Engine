@@ -166,10 +166,14 @@ function build_metal_regular_assembly_cache(
     threaded::Bool=true,
     assembly_mode=nothing,
     symmetry_mode::Symbol=:off,
+    near_static=nothing,
 ) where {T<:AbstractFloat}
     normalized_mode = normalized_symmetry_mode(symmetry_mode)
     _require_metal!()
     indices = collect(element_indices)
+    _near_static_check(near_static, mesh, normalized_mode, indices)
+    near_static !== nothing && _normalized_metal_assembly_mode(assembly_mode) == :host_staged &&
+        error(_NEAR_STATIC_HOST_STAGED_REFUSAL)
     host_cache = if _normalized_metal_assembly_mode(assembly_mode) == :host_staged
         build_beat_cpu_assembly_cache(
             mesh,
@@ -195,8 +199,10 @@ function build_metal_regular_assembly_cache(
     image_transforms = collect(symmetry_image_transforms(normalized_mode))
     image_singular_caches = MetalSingularCorrectionCache{T}[]
     image_singular_pair_count = 0
-    for transform in image_transforms
-        host_image_cache = _metal_image_singular_host_cache(mesh, singular_order, indices, transform)
+    for (image_index, transform) in enumerate(image_transforms)
+        host_image_cache = near_correction_static_filter_singular_cache(
+            _metal_image_singular_host_cache(mesh, singular_order, indices, transform), near_static, image_index + 1,
+        )
         push!(image_singular_caches, build_metal_singular_correction_cache(host_image_cache))
         image_singular_pair_count += host_image_cache.pair_count
     end
@@ -230,7 +236,28 @@ function build_metal_regular_assembly_cache(
         image_singular_pair_count,
         Ref{Any}(nothing),
         Ref{Any}(nothing),
+        near_static,
+        near_static === nothing ? Any[MtlArray(UInt32[0])] :
+            Any[MtlArray(near_correction_static_bitmap_words(near_static, transform_index))
+                for transform_index in 1:(length(image_transforms) + 1)],
+        near_static === nothing ? Int32(0) : Int32(near_correction_static_bitmap_row_words(length(mesh.faces))),
     )
+end
+
+"""The exclusion bitmap and row width the pair kernels read for transform `transform_number` (1 = identity)."""
+function _metal_near_static_bitmap(cache::MetalRegularAssemblyCache, transform_number::Int)
+    cache.near_static === nothing && return cache.near_static_bitmaps[1], Int32(0)
+    return cache.near_static_bitmaps[transform_number], cache.near_static_row_words
+end
+
+"""The plan an assembly uses: the cache's. Refuses a different one passed explicitly."""
+function _metal_near_static_resolve(near_static, cache::MetalRegularAssemblyCache)
+    near_static === nothing && return cache.near_static
+    cache.near_static === near_static || error(
+        "The Metal assembly cache was prepared for a different static near correction than the one requested. " *
+        "Build the cache with the same plan (build_metal_regular_assembly_cache(...; near_static=plan)).",
+    )
+    return near_static
 end
 
 function release_metal_regular_assembly_cache!(cache::MetalRegularAssemblyCache)
@@ -252,6 +279,7 @@ function release_metal_regular_assembly_cache!(cache::MetalRegularAssemblyCache)
     for image_cache in cache.image_singular_caches
         release_metal_singular_correction_cache!(image_cache)
     end
+    foreach(Metal.unsafe_free!, cache.near_static_bitmaps)
     _release_metal_gather_tables!(cache)
     _release_metal_fused_gather_tables!(cache)
     _release_metal_packed_pair_tables!(cache)

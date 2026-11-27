@@ -168,13 +168,14 @@ end
 
 function _beat_cpu_bm_regular_test!(
     lhs, rhs, q_neumann, elements, test_index::Int, trial_indices, k::T,
-    regular_quadrature, coupling::Complex{T},
+    regular_quadrature, coupling::Complex{T}, excluded::Vector{Int32}=_NEAR_STATIC_NONE,
 ) where {T<:AbstractFloat}
     test_data = elements[test_index]
     test_quad = regular_quadrature[test_index]
     for trial_index in trial_indices
         trial_data = elements[trial_index]
         elements_are_adjacent(test_data.face, trial_data.face) && continue
+        _near_static_skip(excluded, trial_index) && continue
         lhs_block, rhs_block = _beat_cpu_bm_regular_pair_blocks(
             test_data, trial_data, test_quad, regular_quadrature[trial_index],
             dot(test_data.normal, trial_data.normal),
@@ -190,11 +191,12 @@ end
 
 function _beat_cpu_bm_regular_image_test!(
     lhs, rhs, q_neumann, elements, image_elements, test_index::Int, trial_indices, k::T,
-    regular_quadrature, image_quadrature, coupling::Complex{T},
+    regular_quadrature, image_quadrature, coupling::Complex{T}, excluded::Vector{Int32}=_NEAR_STATIC_NONE,
 ) where {T<:AbstractFloat}
     test_data = elements[test_index]
     test_quad = regular_quadrature[test_index]
     for trial_index in trial_indices
+        _near_static_skip(excluded, trial_index) && continue
         trial_data = image_elements[trial_index]
         lhs_block, rhs_block = _beat_cpu_bm_regular_pair_blocks(
             test_data, trial_data, test_quad, image_quadrature[trial_index],
@@ -292,6 +294,7 @@ function assemble_burton_miller_neumann_system_cpu(
     symmetry_mode::Symbol=:off,
     regular_kernel::Symbol=:scalar,
     singular_kernel::Symbol=:scalar,
+    near_static=nothing,
     large_panels=nothing,
 ) where {T<:AbstractFloat}
     large_panels === nothing || !skip_singular || error("Large-panel integration corrects the singular pass; it cannot skip it.")
@@ -300,6 +303,7 @@ function assemble_burton_miller_neumann_system_cpu(
     singular_kernel = _beat_cpu_validated_regular_kernel(singular_kernel)
     k = outgoing_wavenumber(k)
     symmetry_mode = normalized_symmetry_mode(symmetry_mode)
+    near_static = _near_static_resolve(near_static, cpu_cache)
     if cpu_cache !== nothing
         cpu_cache.symmetry_mode == symmetry_mode || error("CPU assembly cache symmetry mode does not match the requested mode.")
         cpu_cache.singular_order == singular_order || error("CPU assembly cache singular order does not match the requested order.")
@@ -312,6 +316,7 @@ function assemble_burton_miller_neumann_system_cpu(
     drive_count = size(q_complex, 2)
 
     indices = cpu_cache === nothing ? collect(element_indices) : cpu_cache.indices
+    _near_static_check(near_static, mesh, symmetry_mode, indices)
     p1_count = p1_space.global_dof_count
     lhs = zeros(Complex{T}, p1_count, p1_count)
     rhs = zeros(Complex{T}, p1_count, drive_count)
@@ -329,7 +334,7 @@ function assemble_burton_miller_neumann_system_cpu(
 
     regular_elapsed = regular_kernel === :simd ? (@elapsed _beat_cpu_bm_regular_simd_pass!(
         lhs, rhs, q_complex, mesh, elements, regular_quadrature, indices, color_groups,
-        threaded_enabled, image_transforms, cpu_cache, k, coupling,
+        threaded_enabled, image_transforms, cpu_cache, k, coupling, near_static,
     )) : @elapsed begin
         if threaded_enabled
             for group in color_groups
@@ -337,6 +342,7 @@ function assemble_burton_miller_neumann_system_cpu(
                     _beat_cpu_bm_regular_test!(
                         lhs, rhs, q_complex, elements, group[group_index], indices, k,
                         regular_quadrature, coupling,
+                        near_correction_static_excluded(near_static, 1, group[group_index]),
                     )
                 end
             end
@@ -345,6 +351,7 @@ function assemble_burton_miller_neumann_system_cpu(
                 _beat_cpu_bm_regular_test!(
                     lhs, rhs, q_complex, elements, test_index, indices, k,
                     regular_quadrature, coupling,
+                    near_correction_static_excluded(near_static, 1, test_index),
                 )
             end
         end
@@ -361,6 +368,7 @@ function assemble_burton_miller_neumann_system_cpu(
                         _beat_cpu_bm_regular_image_test!(
                             lhs, rhs, q_complex, elements, image_elements, group[group_index],
                             indices, k, regular_quadrature, image_quadrature, coupling,
+                            near_correction_static_excluded(near_static, transform_index + 1, group[group_index]),
                         )
                     end
                 end
@@ -369,6 +377,7 @@ function assemble_burton_miller_neumann_system_cpu(
                     _beat_cpu_bm_regular_image_test!(
                         lhs, rhs, q_complex, elements, image_elements, test_index,
                         indices, k, regular_quadrature, image_quadrature, coupling,
+                        near_correction_static_excluded(near_static, transform_index + 1, test_index),
                     )
                 end
             end
@@ -378,7 +387,10 @@ function assemble_burton_miller_neumann_system_cpu(
 
     singular_pairs = 0
     if !skip_singular
-        cache = singular_cache === nothing ? build_singular_correction_cache(mesh, singular_order, indices) : singular_cache
+        cache = near_correction_static_filter_singular_cache(
+            singular_cache === nothing ? build_singular_correction_cache(mesh, singular_order, indices) : singular_cache,
+            near_static,
+        )
         singular_rules = singular_kernel === :simd ? _beat_cpu_duffy_rule_soas(cache.rules) : cache.rules
         singular_elapsed = @elapsed begin
             if threaded_enabled
@@ -408,7 +420,8 @@ function assemble_burton_miller_neumann_system_cpu(
         if !skip_singular
             for (transform_index, transform) in enumerate(image_transforms)
                 image_cache = cpu_cache === nothing ?
-                    _beat_cpu_image_singular_cache(mesh, singular_order, indices, transform) :
+                    _beat_cpu_image_singular_cache(mesh, singular_order, indices, transform;
+                        near_static=near_static, transform_index=transform_index + 1) :
                     cpu_cache.image_singular_caches[transform_index]
                 image_singular_pairs += image_cache.pair_count
                 image_cache.pair_count == 0 && continue
@@ -443,6 +456,14 @@ function assemble_burton_miller_neumann_system_cpu(
     end
     timing !== nothing && (timing["fused_image_singular_cpu_scatter"] = image_singular_elapsed)
 
+    # The static near correction: P's moment-rebuilt blocks, before the row weights.
+    near_static_pairs = 0
+    static_elapsed = @elapsed if near_static !== nothing
+        near_static_pairs = near_correction_static_add_burton_miller!(
+            lhs, rhs, q_complex, near_static, p1_space, dp0_space, k, coupling,
+        )
+    end
+    timing !== nothing && near_static !== nothing && (timing["fused_near_static_cpu_scatter"] = static_elapsed)
     if large_panels !== nothing
         panel_elapsed = @elapsed _beat_cpu_bm_apply_large_panels!(
             lhs, rhs, q_complex, mesh, large_panels, elements, regular_quadrature,
@@ -473,6 +494,7 @@ function assemble_burton_miller_neumann_system_cpu(
             length(image_transforms) * length(indices) * length(indices) - image_singular_pairs,
         singular_pairs=singular_pairs,
         image_singular_pairs=image_singular_pairs,
+        near_static_pairs=near_static_pairs,
         drive_count=drive_count,
         on_gpu=false,
         assembly_mode=:cpu_fused_burton_miller,

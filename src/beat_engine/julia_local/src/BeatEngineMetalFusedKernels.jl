@@ -69,6 +69,7 @@ function _metal_fused_pair_blocks_kernel!(
     k, inverse_k, face_count::Int32, rc, rv::Val{R},
     pair_offsets, singular_trial_indices, skip_mode,
     trial_sign_x, trial_sign_y, trial_sign_z, trial_curl_sign_x, trial_curl_sign_y, trial_curl_sign_z,
+    near_bits, near_row_words::Int32,
     ::Val{ACC},
 ) where {R,ACC}
     position = thread_position_in_grid_2d()
@@ -78,7 +79,8 @@ function _metal_fused_pair_blocks_kernel!(
     @inbounds test_index = Int32(elements[test_position])
     @inbounds trial_index = Int32(elements[chunk_start + trial_local - Int32(1)])
     base = test_position + element_count * (trial_local - Int32(1))
-    if _metal_pair_is_skipped(faces, face_count, test_index, trial_index, pair_offsets, singular_trial_indices, skip_mode)
+    if _metal_pair_is_skipped(faces, face_count, test_index, trial_index, pair_offsets, singular_trial_indices, skip_mode) ||
+       _metal_pair_is_near_static(near_bits, near_row_words, test_index, trial_index)
         ACC && return nothing   # a later transform adds nothing to a skipped pair
         component = Int32(0)
         while component < Int32(_METAL_FUSED_COMPONENTS)

@@ -57,9 +57,11 @@ function _launch_metal_coupled_pair_kernels!(
     trial_curl_sign_x,
     trial_curl_sign_y,
     trial_curl_sign_z,
+    transform_number::Int=1,
 )
     element_count = length(cache.element_indices)
     element_count == 0 && return nothing
+    near_bits, near_row_words = _metal_near_static_bitmap(cache, transform_number)
     rule_count = cache.rule_count
     rule_count in (1, 3, 6) || error("Fused Metal assembly expects a 1-, 3-, or 6-point triangle rule; got $(rule_count).")
     tables = _metal_fused_gather_tables(cache)
@@ -83,6 +85,7 @@ function _launch_metal_coupled_pair_kernels!(
             k, inv(k), Int32(cache.face_count), Val(packed.rule), Val(rule_count),
             pair_offsets, singular_trial_indices, skip_mode,
             trial_sign_x, trial_sign_y, trial_sign_z, trial_curl_sign_x, trial_curl_sign_y, trial_curl_sign_z,
+            near_bits, near_row_words,
             Val(false),
         )
         stamp = _metal_gather_stage!("fused_pairs", timed, stamp)
@@ -247,6 +250,10 @@ function assemble_coupled_burton_miller_metal(
     cache.symmetry_mode == prepared.symmetry_mode || error("Metal coupled cache symmetry mismatch.")
     signed_k = outgoing_wavenumber(k)
     isfinite(signed_k) && !iszero(signed_k) || error("Combined Metal assembly needs finite nonzero k.")
+    near_static = cache.near_static
+    if near_static !== nothing
+        _near_static_check_singular_cache(prepared.singular_cache, near_static, 1, "coupled")
+    end
     owns_identity = identity_cache === nothing
     owns_identity && (identity_cache = build_metal_coupled_identity_cache(prepared, T))
     a = c = blocks = nothing
@@ -264,13 +271,14 @@ function assemble_coupled_burton_miller_metal(
             a, c, blocks, cache, signed_k, cache.vertex_offsets, cache.incident_elements, Int32(0),
             one(T), one(T), one(T), one(T), one(T), one(T),
         )
-        for (transform, image_cache) in zip(cache.image_transforms, cache.image_singular_caches)
+        for (image_index, (transform, image_cache)) in enumerate(zip(cache.image_transforms, cache.image_singular_caches))
             _launch_metal_coupled_pair_kernels!(
                 a, c, blocks, cache, signed_k, image_cache.pair_offsets, image_cache.trial_indices, Int32(1),
                 T(transform.signs[1]), T(transform.signs[2]), T(transform.signs[3]),
                 T(transform.determinant * transform.signs[1]),
                 T(transform.determinant * transform.signs[2]),
                 T(transform.determinant * transform.signs[3]),
+                image_index + 1,
             )
         end
         # Singular compact blocks carry A and -C too; reuse the P1/DP0 map,
@@ -278,6 +286,15 @@ function assemble_coupled_burton_miller_metal(
         _launch_metal_coupled_singular_kernels!(a, c, cache, prepared.device_singular_cache, signed_k)
         for (transform, image_cache) in zip(cache.image_transforms, cache.image_singular_caches)
             _launch_metal_coupled_singular_kernels!(a, c, cache, image_cache, signed_k, transform)
+        end
+        # The static near correction: A += -D + eta H and the retained -C += -S - eta K',
+        # before the row weighting turns -C into C.
+        if near_static !== nothing
+            _metal_host_edit!((a, c)) do host_a, host_c
+                near_correction_static_add_combined!(
+                    host_a, host_c, near_static, prepared.p1, prepared.dp0, signed_k, burton_miller_coupling(signed_k),
+                )
+            end
         end
         # Only the integral part is row weighted. The cached mass matrices
         # already include the orbit weights. Convert the retained -C to C here.

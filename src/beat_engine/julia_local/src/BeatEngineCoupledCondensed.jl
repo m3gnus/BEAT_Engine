@@ -1547,6 +1547,7 @@ function _condensed_quadrature_bundle(
     singular_order::Int,
     symmetry_mode::Symbol,
     bem_backend::Symbol=:cpu,
+    near_static=nothing,
 ) where {T<:AbstractFloat}
     rule = triangle_rule(T, order)
 
@@ -1558,6 +1559,7 @@ function _condensed_quadrature_bundle(
         rule;
         singular_order=singular_order,
         symmetry_mode=symmetry_mode,
+        near_static=near_static,
     ) : nothing
     device_cache = bem_backend == :metal ? build_metal_regular_assembly_cache(
         bem_mesh,
@@ -1566,6 +1568,7 @@ function _condensed_quadrature_bundle(
         rule;
         singular_order=singular_order,
         symmetry_mode=symmetry_mode,
+        near_static=near_static,
     ) : nothing
     bem_cpu_assembly_cache_s = (time_ns() - assembly_started) / 1.0e9
 
@@ -1631,6 +1634,7 @@ function prepare_condensed_coupled_cache(
     wall_impedances=NamedTuple[],
     thermoviscous_walls=NamedTuple[],
     bem_backend::Symbol=:cpu,
+    near_static=nothing,
 ) where {T<:AbstractFloat}
     # The condensed solver's linear algebra is CPU-only; the BEM operators may
     # come from the CPU or from Metal, which hands them back as host matrices.
@@ -1648,6 +1652,7 @@ function prepare_condensed_coupled_cache(
         bulk_loss_factor_by_vertex=bulk_loss_factor_by_vertex,
         wall_impedances=wall_impedances,
         thermoviscous_walls=thermoviscous_walls,
+        near_static=near_static,
     )
     # The base order is always carried, whether or not any frequency selects it: with the q1 tier
     # enabled and a base order of 4, every frequency can select 1 or 2 and leave the base out of
@@ -1681,6 +1686,7 @@ function prepare_condensed_coupled_cache(
             singular_order=singular_order,
             symmetry_mode=base.symmetry_mode,
             bem_backend=bem_backend,
+            near_static=near_static,
         )
     end
     # Extra bundles are real setup cost, so fold them into the fields the caller already reports

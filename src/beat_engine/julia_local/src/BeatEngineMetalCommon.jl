@@ -117,6 +117,12 @@ struct MetalRegularAssemblyCache{T,C}
     image_singular_pair_count::Int
     gather_tables::Ref{Any}   # MetalGatherTables, built lazily by the pair_gather kernel mode
     fused_gather_tables::Ref{Any}   # MetalFusedGatherTables, built lazily by the fused Burton-Miller path
+    # The static near correction the image singular caches were filtered for, or nothing; with it,
+    # one exclusion bitmap per transform (identity first; `near_correction_static_bitmap_words`).
+    # Without it, one one-word placeholder and a row width of 0, which the kernels read as "none".
+    near_static::Union{Nothing,NearCorrectionStaticPlan}
+    near_static_bitmaps::Vector{Any}
+    near_static_row_words::Int32
 end
 
 struct MetalFieldEvaluationCache{T}
@@ -127,6 +133,22 @@ struct MetalFieldEvaluationCache{T}
     source_elements
     basis_values
     source_count::Int
+end
+
+"""Edit Metal buffers on the host: `f` gets one host array per buffer, in order.
+
+Shared buffers are wrapped in place after a synchronize; private ones make a
+round trip (copied down, edited, copied back).
+"""
+function _metal_host_edit!(f, buffers::Tuple)
+    Metal.synchronize()
+    hosts = map(buffer -> Metal.is_shared(buffer) ? unsafe_wrap(Array, buffer) : Array(buffer), buffers)
+    result = f(hosts...)
+    for (buffer, host) in zip(buffers, hosts)
+        Metal.is_shared(buffer) || copyto!(buffer, host)
+    end
+    Metal.synchronize()
+    return result
 end
 
 function _require_metal!()

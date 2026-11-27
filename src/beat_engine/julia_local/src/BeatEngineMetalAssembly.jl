@@ -29,6 +29,7 @@ function _assemble_regular_galerkin_operators_metal_native(
     near_correction_cache,
     image_near_correction_cache,
     symmetry_mode::Symbol,
+    near_static=nothing,
     large_panels=nothing,
 ) where {T<:AbstractFloat}
     large_panels === nothing || !skip_singular || error("Large-panel integration corrects the singular pass; it cannot skip it.")
@@ -44,11 +45,20 @@ function _assemble_regular_galerkin_operators_metal_native(
         singular_order=singular_order,
         element_indices=element_indices,
         symmetry_mode=normalized_mode,
+        near_static=near_static,
     ) : cache
     native_cache isa MetalRegularAssemblyCache || error("Native Metal assembly requires a MetalRegularAssemblyCache.")
     native_cache.symmetry_mode == normalized_mode ||
         error("Metal assembly cache symmetry mode $(native_cache.symmetry_mode) does not match requested $(normalized_mode).")
     singular_mode = _normalized_metal_singular_mode()
+    near_static = _metal_near_static_resolve(near_static, native_cache)
+    if near_static !== nothing
+        (near_correction_cache === nothing && image_near_correction_cache === nothing) || error(
+            "The static near correction replaces the tensor near-pair correction; pass one of them, not both.",
+        )
+        refusal = _near_static_metal_modes_refusal()
+        refusal === nothing || error(refusal)
+    end
 
     operators = nothing
     storage = metal_operator_storage_mode()
@@ -129,7 +139,11 @@ function _assemble_regular_galerkin_operators_metal_native(
     end
 
     indices = native_cache.element_indices
-    correction_cache = singular_cache === nothing ? build_singular_correction_cache(mesh, singular_order, indices) : singular_cache
+    correction_cache = singular_cache === nothing ?
+        near_correction_static_filter_singular_cache(build_singular_correction_cache(mesh, singular_order, indices), near_static) :
+        singular_cache
+    # A device singular cache is built from this host cache, so the host cache must already be filtered.
+    near_static === nothing || _near_static_check_singular_cache(correction_cache, near_static, 1, "Metal")
     adjacent_pairs = correction_cache.pair_count
     singular_pairs = 0
     image_singular_pairs = 0
@@ -187,24 +201,36 @@ function _assemble_regular_galerkin_operators_metal_native(
         _near_correction_cache_tuple(image_near_correction_cache)...,
     )
     near_pair_count = sum(c.pair_count for c in near_caches; init=0)
+    operator_keys = (:single_layer, :double_layer, :adjoint_double_layer, :hypersingular)
+    edit_operators! = f -> _metal_host_edit!(map(key -> getfield(operators, key), operator_keys)) do hosts...
+        f(NamedTuple{operator_keys}(hosts))
+    end
     near_elapsed = @elapsed if near_pair_count > 0
-        keys = (:single_layer, :double_layer, :adjoint_double_layer, :hypersingular)
-        _metal_host_edit!(map(key -> getfield(operators, key), keys), mesh, p1_space, dp0_space, rule, indices) do host, elements, quadrature, groups
+        _metal_host_edit!(
+            map(key -> getfield(operators, key), operator_keys), mesh, p1_space, dp0_space, rule, indices,
+        ) do host, elements, quadrature, groups
             for correction in near_caches
-                _beat_cpu_apply_near_cache!(NamedTuple{keys}(host), mesh, elements, indices, groups,
+                _beat_cpu_apply_near_cache!(NamedTuple{operator_keys}(host), mesh, elements, indices, groups,
                     Threads.nthreads() > 1, k, quadrature, correction)
             end
         end
     end
     timing !== nothing && (timing["metal_host_near_corrections"] = near_elapsed)
+    # The static near correction: P's moment-rebuilt blocks, before the row weights.
+    near_static_pairs = 0
+    static_elapsed = @elapsed if near_static !== nothing && near_correction_static_pair_count(near_static) > 0
+        near_static_pairs = edit_operators!() do host
+            near_correction_static_add_operators!(host, near_static, p1_space, dp0_space, k)
+        end
+    end
+    timing !== nothing && near_static !== nothing && (timing["metal_host_near_static"] = static_elapsed)
     if large_panels !== nothing
         panel_elapsed = @elapsed begin
-            keys = (:single_layer, :double_layer, :adjoint_double_layer, :hypersingular)
             _metal_host_edit!(
-                map(key -> getfield(operators, key), keys), mesh, p1_space, dp0_space, rule, indices,
+                map(key -> getfield(operators, key), operator_keys), mesh, p1_space, dp0_space, rule, indices,
             ) do host, elements, quadrature, groups
                 _beat_cpu_apply_large_panels!(
-                    NamedTuple{keys}(host), mesh, large_panels, elements, quadrature,
+                    NamedTuple{operator_keys}(host), mesh, large_panels, elements, quadrature,
                     singular_cache === nothing ? build_singular_correction_cache(mesh, singular_order, indices) : singular_cache,
                     indices, groups, Threads.nthreads() > 1, native_cache.image_transforms, k,
                 )
@@ -229,7 +255,7 @@ function _assemble_regular_galerkin_operators_metal_native(
             singular_pairs=singular_pairs,
             skipped_pairs=skip_singular ? adjacent_pairs : 0,
             image_singular_pairs=image_singular_pairs,
-            near_pair_count=near_pair_count,
+            near_pair_count=near_pair_count + near_static_pairs,
             near_pair_quadrature_order=maximum((c.correction_order for c in near_caches); init=0),
             on_gpu=true,
             gpu_backend=:metal,
@@ -250,19 +276,13 @@ function _assemble_regular_galerkin_operators_metal_native(
     )
 end
 
-# Run a host correction on Metal arrays. Shared buffers are edited in place after
-# synchronizing; private buffers need a round trip.
+# Run a host correction on Metal arrays (`_metal_host_edit!(f, buffers)` in
+# BeatEngineMetalCommon.jl) with the CPU passes' element, quadrature and colour data.
 function _metal_host_edit!(apply!, buffers, mesh, p1_space, dp0_space, rule, indices)
-    Metal.synchronize()
-    host = map(buffer -> Metal.is_shared(buffer) ? unsafe_wrap(Array, buffer) : Array(buffer), buffers)
-    elements = _beat_cpu_element_data(mesh, p1_space, dp0_space)
-    quadrature = _beat_cpu_regular_quadrature_data(mesh, rule)
-    groups = _beat_cpu_element_color_groups(mesh, indices)
-    apply!(host, elements, quadrature, groups)
-    foreach(buffers, host) do buffer, values
-        Metal.is_shared(buffer) || copyto!(buffer, values)
+    _metal_host_edit!(Tuple(buffers)) do host...
+        apply!(host, _beat_cpu_element_data(mesh, p1_space, dp0_space),
+               _beat_cpu_regular_quadrature_data(mesh, rule), _beat_cpu_element_color_groups(mesh, indices))
     end
-    Metal.synchronize()
     return nothing
 end
 
@@ -285,6 +305,7 @@ function assemble_regular_galerkin_operators_metal_regular(
     image_near_correction_cache=nothing,
     assembly_mode=nothing,
     symmetry_mode::Symbol=:off,
+    near_static=nothing,
     large_panels=nothing,
 ) where {T<:AbstractFloat}
     _require_metal!()
@@ -310,9 +331,12 @@ function assemble_regular_galerkin_operators_metal_regular(
             near_correction_cache=near_correction_cache,
             image_near_correction_cache=image_near_correction_cache,
             symmetry_mode=symmetry_mode,
+            near_static=near_static,
             large_panels=large_panels,
         )
     end
+    (near_static === nothing && (cache === nothing || cache.near_static === nothing)) ||
+        error(_NEAR_STATIC_HOST_STAGED_REFUSAL)
     metal_singular_cache === nothing ||
         error("Native Metal singular-correction caches are not supported by the host-staged backend.")
 
@@ -362,4 +386,21 @@ function assemble_regular_galerkin_operators_metal_regular(
             regular_assembly_mode=:metal_host_staged_cpu_assembly,
         ),
     )
+end
+
+const _NEAR_STATIC_HOST_STAGED_REFUSAL = "The static near correction is not available with host-staged Metal " *
+    "assembly yet. Unset BLAB_METAL_ASSEMBLY_MODE (native assembly), or turn the near correction off."
+
+"""Why this worker's Metal configuration cannot run the static near correction, or nothing.
+
+The pair-exclusion bitmap is wired into the default kernels only: native
+assembly with the pair_gather regular kernel and native singular kernels.
+"""
+function _near_static_metal_modes_refusal()
+    _normalized_metal_assembly_mode(nothing) == :native || return _NEAR_STATIC_HOST_STAGED_REFUSAL
+    _normalized_metal_regular_kernel_mode() == :pair_gather || return "The static near correction runs only with " *
+        "Metal's default pair_gather regular kernel. Unset BLAB_METAL_REGULAR_KERNEL_MODE, or turn the near correction off."
+    _normalized_metal_singular_mode() == :native || return "The static near correction runs only with Metal's " *
+        "native singular kernels. Unset BLAB_METAL_SINGULAR_MODE, or turn the near correction off."
+    return nothing
 end

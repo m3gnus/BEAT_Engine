@@ -441,3 +441,34 @@ def test_invalid_exterior_kind_advertisement(ready, kinds):
 def test_missing_exterior_kinds_keeps_ideal_sources_compatible(ready, payload):
     ready.pop("exterior_component_kinds")
     assert negotiate_submission(ready, payload, "solve")["result_schema_version"] == 2
+
+
+def test_near_correction_requires_advertised_scheme_on_the_backend(ready, payload):
+    payload["solver_options"]["near_correction_enabled"] = True
+    assert negotiate_submission(ready, payload, "solve")["result_schema_version"] == 2
+    payload["solver_options"]["near_correction_scheme"] = "static"
+    payload["solver_options"]["near_correction_separation"] = 0.5
+    payload["solver_options"]["near_correction_singular_closeness"] = 0.3
+    negotiate_submission(ready, payload, "solve")
+    # A worker that predates the scheme, or a backend without it, is refused before submission.
+    for advertised in (None, {}, {"cpu": []}, {"metal": ["static"]}):
+        old_ready = copy.deepcopy(ready)
+        if advertised is None:
+            old_ready.pop("near_correction_schemes")
+        else:
+            old_ready["near_correction_schemes"] = advertised
+        with pytest.raises(WorkerCompatibilityError, match="near-correction scheme 'static' is unavailable on 'cpu'"):
+            negotiate_submission(old_ready, payload, "solve")
+    ready["backends"]["cuda"]["available"] = True
+    payload["solver_options"]["bem_backend"] = "cuda"
+    with pytest.raises(WorkerCompatibilityError, match="unavailable on 'cuda'"):
+        negotiate_submission(ready, payload, "solve")
+    payload["solver_options"]["near_correction_enabled"] = False
+    negotiate_submission(ready, payload, "solve")
+
+
+@pytest.mark.parametrize("capabilities", [["static"], None, {"cpu": "static"}, {"cpu": [""]}, {"cpu": [1]}])
+def test_rejects_malformed_near_correction_announcements(ready, capabilities):
+    ready["near_correction_schemes"] = capabilities
+    with pytest.raises(WorkerCompatibilityError, match="near_correction_schemes"):
+        validate_worker_ready(ready)

@@ -1137,12 +1137,17 @@ function prepare_coupled_cache(
     bulk_loss_factor_by_vertex=zeros(T, length(fem_mesh.vertices)),
     wall_impedances=NamedTuple[],
     thermoviscous_walls=NamedTuple[],
+    near_static=nothing,
 ) where {T<:AbstractFloat}
     is_quadratic(fem_mesh) && error(
         "Quadratic tetrahedra are currently supported only by the pure interior FEM solve.",
     )
     bem_backend in (:cpu, :cuda, :rocm, :metal) ||
         error("Unsupported coupled BEM backend: $bem_backend. Expected :cpu, :cuda, :rocm, or :metal.")
+    if near_static !== nothing
+        refusal = BeatEngineCore.near_correction_static_backend_refusal(bem_backend)
+        refusal === nothing || error(refusal)
+    end
     resolve_coupled_bem_assembly(coupled_bem_assembly, bem_backend, false)
     normalized_symmetry = BeatEngineCore.normalized_symmetry_mode(symmetry_mode)
     validate_symmetry_fundamental_domain!(bem_mesh, normalized_symmetry)
@@ -1194,7 +1199,9 @@ function prepare_coupled_cache(
     bem_space_cache_s = (time_ns() - bem_space_started) / 1.0e9
 
     singular_started = time_ns()
-    singular_cache = build_singular_correction_cache(bem_mesh, singular_order)
+    singular_cache = BeatEngineCore.near_correction_static_filter_singular_cache(
+        build_singular_correction_cache(bem_mesh, singular_order), near_static,
+    )
     bem_singular_cache_s = (time_ns() - singular_started) / 1.0e9
 
     cpu_assembly_started = time_ns()
@@ -1205,6 +1212,7 @@ function prepare_coupled_cache(
         rule;
         singular_order=singular_order,
         symmetry_mode=normalized_symmetry,
+        near_static=near_static,
     ) : nothing
     bem_cpu_assembly_cache_s = (time_ns() - cpu_assembly_started) / 1.0e9
 
@@ -1231,6 +1239,7 @@ function prepare_coupled_cache(
             rule;
             singular_order=singular_order,
             symmetry_mode=normalized_symmetry,
+            near_static=near_static,
         )
     else
         nothing
@@ -1399,6 +1408,7 @@ function prepare_coupled_cache(
         device_sparse_blocks=device_sparse_blocks,
         field_cache=field_cache,
         cuda_fem_analysis=Ref{Any}(nothing),
+        near_static=near_static,
         timings=(
             fem_matrix_cache_s=fem_matrix_cache_s,
             interface_operator_cache_s=interface_operator_cache_s,
