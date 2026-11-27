@@ -40,8 +40,8 @@ const NEAR_STATIC_MOMENT_STRIDE = 21
 # The first omitted Taylor term is below this, relative to the static term.
 const NEAR_STATIC_TERM_TOLERANCE = 1.0e-9
 const NEAR_STATIC_MAX_TERMS = 60
-# One real band about k0 = 0 covers k * reach up to this: at most 51 terms, and series cancellation of exp(12) x 1e-16, about 2e-11 of the static
-# term.
+# One real band about k0 = 0 covers k * reach up to this: at most 51 terms,
+# and series cancellation of exp(12) x 1e-16, about 2e-11 of the static term.
 const NEAR_STATIC_REAL_BAND_LIMIT = 12.0
 const _NEAR_STATIC_INV_4PI = 1 / (4 * pi)
 

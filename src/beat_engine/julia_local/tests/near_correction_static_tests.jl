@@ -208,9 +208,15 @@ end
     @test any(p -> p.kind != 0 && p.tier == 1, selection.pairs)
     # Zero thresholds select nothing; inconsistent tiers are refused.
     @test isempty(near_correction_static_selection(slab_mesh(), :off; separation=0.0, singular_closeness=0.0,
-        tier1_separation=0.0, tier1_closeness=0.0, band_tensor_split=0.0).pairs)
+        tier1_separation=0.0, tier1_closeness=0.0).pairs)
     @test_throws ErrorException near_correction_static_selection(slab_mesh(), :off; tier1_separation=0.6)
     @test_throws ErrorException near_correction_static_selection(slab_mesh(), :off; band_tensor_split=0.7)
+    # Keyword-only calls that never name the split take 0.25 clamped into the band.
+    @test near_correction_static_selection(slab_mesh(), :off; separation=0.2).band_tensor_split == 0.2
+    @test near_correction_static_selection(slab_mesh(), :off; tier1_separation=0.3).band_tensor_split == 0.3
+    @test near_correction_static_selection(slab_mesh(), :off).band_tensor_split == 0.25
+    narrow = near_correction_static_selection(slab_mesh(), :off; separation=0.2)
+    @test all(p -> p.kind != 0 || p.tier == 1 || p.rule_order == 16, narrow.pairs)
     @test_throws ErrorException near_correction_static_selection(slab_mesh(), :off; tier1_closeness=0.4)
 end
 
@@ -371,7 +377,9 @@ const GOLDEN = joinpath(@__DIR__, "fixtures", "near_correction_static_golden.jso
         scale = max(B._near_static_diameter(test), B._near_static_diameter(trial))
         info = B.geometric_adjacency_info(test, trial; tolerance=1e-8)
         class = near_correction_static_classify(test, trial, info, selection)
-        @test class !== nothing && class.kind == kind && class.tier == tier && class.rule_order == record["rule_order"] &&
+        @test class !== nothing
+        class === nothing && continue
+        @test class.kind == kind && class.tier == tier && class.rule_order == record["rule_order"] &&
             class.orientation == orientation
         @test class.measure ≈ record["measure"] rtol = 1e-12
         # Production moments (the pair's own tier and rule) against the reference.
@@ -506,7 +514,7 @@ end
     @test_throws ErrorException build_near_correction_static_moments(mesh, selection; k_max=-1.0)
     # An empty selection builds an empty cache.
     empty = near_correction_static_selection(mesh, :off; separation=0.0, singular_closeness=0.0,
-        tier1_separation=0.0, tier1_closeness=0.0, band_tensor_split=0.0)
+        tier1_separation=0.0, tier1_closeness=0.0)
     @test isempty(build_near_correction_static_moments(mesh, empty; k_max=10.0).data)
 end
 

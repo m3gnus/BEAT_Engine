@@ -384,7 +384,8 @@ Non-adjacent pairs (including mirror images) with s < `separation` and
 touching pairs (coincident, edge, vertex, and touching images) with closeness
 < `singular_closeness` are selected. Tier 1 takes s < `tier1_separation` and
 closeness < `tier1_closeness`; the rest of P is the band, integrated with
-tensor 16 below `band_tensor_split`, tensor 8 above it and Duffy 12 for
+tensor 16 below `band_tensor_split` (default 0.25, clamped into the band),
+tensor 8 above it and Duffy 12 for
 touching pairs (rules validated at 1e-4 per block against a float64
 reference). Ordered pairs:
 (i, j) and (j, i) are both listed. Spatial buckets bound the search; the
@@ -399,7 +400,7 @@ function near_correction_static_selection(
     singular_closeness::Real=0.3,
     tier1_separation::Real=0.1,
     tier1_closeness::Real=0.15,
-    band_tensor_split::Real=0.25,
+    band_tensor_split::Union{Nothing,Real}=nothing,
     image_tolerance::Real=1e-8,
 ) where {T<:AbstractFloat}
     for (name, value) in (("separation", separation), ("singular_closeness", singular_closeness),
@@ -409,8 +410,14 @@ function near_correction_static_selection(
     tier1_separation <= separation || error("near_correction_static_selection: tier1_separation must not exceed separation.")
     tier1_closeness <= singular_closeness ||
         error("near_correction_static_selection: tier1_closeness must not exceed singular_closeness.")
-    isfinite(band_tensor_split) && tier1_separation <= band_tensor_split <= max(separation, tier1_separation) ||
-        error("near_correction_static_selection: band_tensor_split must lie between tier1_separation and separation.")
+    # Unset, the split between the tensor 16 and tensor 8 bands is 0.25,
+    # clamped into the band; a value the caller passes must lie in it.
+    if band_tensor_split === nothing
+        band_tensor_split = clamp(0.25, tier1_separation, max(separation, tier1_separation))
+    else
+        isfinite(band_tensor_split) && tier1_separation <= band_tensor_split <= max(separation, tier1_separation) ||
+            error("near_correction_static_selection: band_tensor_split must lie between tier1_separation and separation.")
+    end
     mode = normalized_symmetry_mode(symmetry_mode)
     transforms = SymmetryTransform[symmetry_transforms(mode; include_identity=true)...]
     face_count = length(mesh.faces)

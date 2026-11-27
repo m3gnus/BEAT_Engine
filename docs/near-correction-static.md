@@ -37,7 +37,7 @@ unsnapped, non-conforming mesh.)
 
 `near_correction_static_selection(mesh, symmetry_mode; separation=0.5,
 singular_closeness=0.3, tier1_separation=0.1, tier1_closeness=0.15,
-band_tensor_split=0.25, image_tolerance=1e-8)` returns
+band_tensor_split=nothing (0.25, clamped into the band), image_tolerance=1e-8)` returns
 the set P of ordered pairs (each with its transform), in two tiers:
 
 | Tier | Pairs | Integration |
