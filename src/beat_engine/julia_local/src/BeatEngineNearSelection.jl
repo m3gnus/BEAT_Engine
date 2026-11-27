@@ -1,13 +1,23 @@
 # Near and singular face-pair selection, shared by every BEAT driver.
 #
-# The "tensor" scheme (`near_correction_selection`) is the opt-in
-# source-request correction: face pairs within a cutoff of combined face
-# radii, re-integrated with a higher-order tensor rule. Both drivers include
-# this file through BeatEngineCore, so the selection has one owner.
+# Two schemes live here. The "tensor" scheme (`near_correction_selection`) is
+# the opt-in source-request correction: face pairs within a cutoff of combined
+# face radii, re-integrated with a higher-order tensor rule. The "static"
+# scheme (`near_correction_static_selection`) selects the two-tier set P of
+# the near-field moment cache (`BeatEngineNearStatic.jl`): non-adjacent pairs
+# by their true triangle distance and touching pairs by their closeness. Both
+# drivers include this file through BeatEngineCore, so the selection has one
+# owner.
 
 export near_correction_order_for_ratio,
     near_correction_selection,
-    near_correction_pairs
+    near_correction_pairs,
+    near_correction_static_selection,
+    near_correction_static_counts,
+    near_correction_triangle_distance,
+    near_correction_pair_closeness,
+    NearCorrectionStaticPair,
+    NearCorrectionStaticSelection
 
 _near_correction_option(config, key::String, default) = haskey(config, key) ? config[key] : default
 
@@ -114,4 +124,323 @@ function near_correction_pairs(
         end
     end
     return isempty(pairs) ? nothing : pairs
+end
+
+# ----------------------------------------------------------------------------
+# Two-tier selection for the static scheme.
+#
+# Pair measures (docs/near-correction-static.md, "Pair classification"):
+#   - s: exact triangle-to-triangle distance over the larger face diameter
+#     (diameter = longest edge), for pairs that share no vertex;
+#   - closeness: for pairs that share a vertex, an edge or the whole face, the
+#     smaller inverse aspect 2A/diameter^2 of the two faces, and the distance
+#     of every non-shared vertex of either face to the other face over the
+#     larger diameter, whichever is smallest.
+# Symmetry images are classified with `geometric_adjacency_info`, the
+# criterion the image singular caches route by, so a pair near a symmetry
+# plane is either singular or regular here exactly as it is in the assembly.
+
+const NEAR_STATIC_KIND_REGULAR = 0
+const NEAR_STATIC_KIND_COINCIDENT = 1
+const NEAR_STATIC_KIND_EDGE = 2
+const NEAR_STATIC_KIND_VERTEX = 3
+const NEAR_STATIC_TIER_EXACT = 1
+const NEAR_STATIC_TIER_BAND = 2
+
+"""One selected ordered face pair of the static scheme.
+
+`transform` indexes `NearCorrectionStaticSelection.transforms` (1 is the
+identity; the trial face is reflected by the others). `kind` is one of the
+`NEAR_STATIC_KIND_*` codes and `orientation` the pair's
+`singular_orientation_key` (zeros for a regular pair). Tier 1 pairs get exact
+static inner integrals; band pairs (tier 2) a fixed Gauss rule of
+`rule_order`: a conical tensor rule for regular pairs, a Sauter-Schwab (Duffy)
+rule for touching ones. `measure` is s for regular pairs and the closeness for
+touching ones.
+"""
+struct NearCorrectionStaticPair
+    test_index::Int
+    trial_index::Int
+    transform::Int
+    kind::Int
+    tier::Int
+    rule_order::Int
+    measure::Float64
+    orientation::NTuple{5,Int}
+end
+
+struct NearCorrectionStaticSelection
+    transforms::Vector{SymmetryTransform}
+    pairs::Vector{NearCorrectionStaticPair}
+    separation::Float64
+    singular_closeness::Float64
+    tier1_separation::Float64
+    tier1_closeness::Float64
+    band_tensor_split::Float64
+end
+
+const NEAR_STATIC_BAND_TENSOR_CLOSE = 16
+const NEAR_STATIC_BAND_TENSOR_FAR = 8
+const NEAR_STATIC_BAND_DUFFY = 12
+
+"""Pair counts of a static selection, by tier and kind, for diagnostics."""
+function near_correction_static_counts(selection::NearCorrectionStaticSelection)
+    counts = Dict{String,Int}(
+        "total" => length(selection.pairs),
+        "tier1_regular" => 0, "tier1_singular" => 0,
+        "band_regular" => 0, "band_singular" => 0,
+        "image" => 0,
+    )
+    for pair in selection.pairs
+        tier = pair.tier == NEAR_STATIC_TIER_EXACT ? "tier1" : "band"
+        kind = pair.kind == NEAR_STATIC_KIND_REGULAR ? "regular" : "singular"
+        counts["$(tier)_$(kind)"] += 1
+        pair.transform == 1 || (counts["image"] += 1)
+    end
+    return counts
+end
+
+function _near_static_closest_point_on_triangle(p::SVector{3,T}, a::SVector{3,T}, b::SVector{3,T}, c::SVector{3,T}) where {T}
+    # Ericson, Real-Time Collision Detection, 5.1.5.
+    ab = b - a
+    ac = c - a
+    ap = p - a
+    d1 = dot(ab, ap)
+    d2 = dot(ac, ap)
+    (d1 <= 0 && d2 <= 0) && return a
+    bp = p - b
+    d3 = dot(ab, bp)
+    d4 = dot(ac, bp)
+    (d3 >= 0 && d4 <= d3) && return b
+    vc = d1 * d4 - d3 * d2
+    (vc <= 0 && d1 >= 0 && d3 <= 0) && return a + (d1 / (d1 - d3)) * ab
+    cp = p - c
+    d5 = dot(ab, cp)
+    d6 = dot(ac, cp)
+    (d6 >= 0 && d5 <= d6) && return c
+    vb = d5 * d2 - d1 * d6
+    (vb <= 0 && d2 >= 0 && d6 <= 0) && return a + (d2 / (d2 - d6)) * ac
+    va = d3 * d6 - d5 * d4
+    (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) &&
+        return b + ((d4 - d3) / ((d4 - d3) + (d5 - d6))) * (c - b)
+    denominator = inv(va + vb + vc)
+    return a + (vb * denominator) * ab + (vc * denominator) * ac
+end
+
+function _near_static_closest_points_on_segments(p1::SVector{3,T}, q1::SVector{3,T}, p2::SVector{3,T}, q2::SVector{3,T}) where {T}
+    # Ericson 5.1.9: the closest points of segments p1q1 and p2q2.
+    d1 = q1 - p1
+    d2 = q2 - p2
+    r = p1 - p2
+    a = dot(d1, d1)
+    e = dot(d2, d2)
+    f = dot(d2, r)
+    c = dot(d1, r)
+    b = dot(d1, d2)
+    denominator = a * e - b * b
+    s = denominator > T(1e-30) * a * e ? clamp((b * f - c * e) / denominator, zero(T), one(T)) : zero(T)
+    t = (b * s + f) / e
+    if t < 0
+        t = zero(T)
+        s = clamp(-c / a, zero(T), one(T))
+    elseif t > 1
+        t = one(T)
+        s = clamp((b - c) / a, zero(T), one(T))
+    end
+    return p1 + s * d1, p2 + t * d2
+end
+
+# The point where segment pq crosses triangle (a, b, c), or nothing.
+function _near_static_segment_crossing(p::SVector{3,T}, q::SVector{3,T}, a::SVector{3,T}, b::SVector{3,T}, c::SVector{3,T}) where {T}
+    normal = cross(b - a, c - a)
+    dp = dot(p - a, normal)
+    dq = dot(q - a, normal)
+    if (dp > 0 && dq > 0) || (dp < 0 && dq < 0) || dp == dq
+        return nothing
+    end
+    x = p + (dp / (dp - dq)) * (q - p)
+    # Inside test by the signs of the sub-triangle normals.
+    s1 = dot(cross(b - a, x - a), normal)
+    s2 = dot(cross(c - b, x - b), normal)
+    s3 = dot(cross(a - c, x - c), normal)
+    return (s1 >= 0 && s2 >= 0 && s3 >= 0) ? x : nothing
+end
+
+"""Exact distance between two triangles and a closest point on each.
+
+The minimum is attained at a vertex of one triangle against the other, or
+between two edges; triangles that cross (an edge through the other face,
+which a valid boundary mesh excludes) are at distance zero.
+"""
+function near_correction_triangle_distance(A::NTuple{3,SVector{3,T}}, B::NTuple{3,SVector{3,T}}) where {T}
+    for (P, Q) in ((A, B), (B, A)), i in 1:3
+        x = _near_static_segment_crossing(P[i], P[mod1(i + 1, 3)], Q...)
+        x === nothing && continue
+        return (distance=zero(T), test_point=x, trial_point=x)
+    end
+    best = T(Inf)
+    point_a = A[1]
+    point_b = B[1]
+    for i in 1:3
+        candidate = _near_static_closest_point_on_triangle(A[i], B[1], B[2], B[3])
+        distance = norm(A[i] - candidate)
+        distance < best && ((best, point_a, point_b) = (distance, A[i], candidate))
+        candidate = _near_static_closest_point_on_triangle(B[i], A[1], A[2], A[3])
+        distance = norm(B[i] - candidate)
+        distance < best && ((best, point_a, point_b) = (distance, candidate, B[i]))
+    end
+    for i in 1:3, j in 1:3
+        ca, cb = _near_static_closest_points_on_segments(A[i], A[mod1(i + 1, 3)], B[j], B[mod1(j + 1, 3)])
+        distance = norm(ca - cb)
+        distance < best && ((best, point_a, point_b) = (distance, ca, cb))
+    end
+    return (distance=best, test_point=point_a, trial_point=point_b)
+end
+
+_near_static_diameter(v) = max(norm(v[2] - v[1]), norm(v[3] - v[2]), norm(v[1] - v[3]))
+
+function _near_static_inverse_aspect(v)
+    diameter = _near_static_diameter(v)
+    return norm(cross(v[2] - v[1], v[3] - v[1])) / (diameter * diameter)
+end
+
+"""Closeness of a touching pair (see the section comment)."""
+function near_correction_pair_closeness(
+    test_vertices::NTuple{3,SVector{3,T}},
+    trial_vertices::NTuple{3,SVector{3,T}},
+    test_shared::NTuple{3,Bool},
+    trial_shared::NTuple{3,Bool},
+) where {T}
+    diameter = max(_near_static_diameter(test_vertices), _near_static_diameter(trial_vertices))
+    closeness = min(_near_static_inverse_aspect(test_vertices), _near_static_inverse_aspect(trial_vertices))
+    for v in 1:3
+        if !test_shared[v]
+            p = _near_static_closest_point_on_triangle(test_vertices[v], trial_vertices...)
+            closeness = min(closeness, norm(test_vertices[v] - p) / diameter)
+        end
+        if !trial_shared[v]
+            p = _near_static_closest_point_on_triangle(trial_vertices[v], test_vertices...)
+            closeness = min(closeness, norm(trial_vertices[v] - p) / diameter)
+        end
+    end
+    return Float64(closeness)
+end
+
+function _near_static_kind(info)
+    info.kind == :coincident && return NEAR_STATIC_KIND_COINCIDENT
+    info.kind == :edge_adjacent && return NEAR_STATIC_KIND_EDGE
+    info.kind == :vertex_adjacent && return NEAR_STATIC_KIND_VERTEX
+    return NEAR_STATIC_KIND_REGULAR
+end
+
+_near_static_shared_flags(indices) = (1 in indices, 2 in indices, 3 in indices)
+
+"""The adjacency description `rule_for_singular_orientation!` takes, from a stored key."""
+function near_correction_static_adjacency(pair::NearCorrectionStaticPair)
+    key = pair.orientation
+    pair.kind == NEAR_STATIC_KIND_COINCIDENT &&
+        return (kind=:coincident, test_vertices=(1, 2, 3), trial_vertices=(1, 2, 3))
+    pair.kind == NEAR_STATIC_KIND_EDGE &&
+        return (kind=:edge_adjacent, test_vertices=(key[2], key[3]), trial_vertices=(key[4], key[5]))
+    pair.kind == NEAR_STATIC_KIND_VERTEX &&
+        return (kind=:vertex_adjacent, test_vertices=(key[2],), trial_vertices=(key[4],))
+    return (kind=:regular, test_vertices=(), trial_vertices=())
+end
+
+"""Select the static scheme's two-tier pair set P.
+
+Non-adjacent pairs (including mirror images) with s < `separation` and
+touching pairs (coincident, edge, vertex, and touching images) with closeness
+< `singular_closeness` are selected. Tier 1 takes s < `tier1_separation` and
+closeness < `tier1_closeness`; the rest of P is the band, integrated with
+tensor 16 below `band_tensor_split`, tensor 8 above it and Duffy 12 for
+touching pairs (rules validated at 1e-4 per block against a float64
+reference). Ordered pairs:
+(i, j) and (j, i) are both listed. Spatial buckets bound the search; the
+candidate test (centroid distance minus both radii below `separation` times
+the larger diameter) is implied by the true-distance criterion, so no pair is
+missed.
+"""
+function near_correction_static_selection(
+    mesh::BoundaryMesh{T},
+    symmetry_mode;
+    separation::Real=0.5,
+    singular_closeness::Real=0.3,
+    tier1_separation::Real=0.1,
+    tier1_closeness::Real=0.15,
+    band_tensor_split::Real=0.25,
+    image_tolerance::Real=1e-8,
+) where {T<:AbstractFloat}
+    for (name, value) in (("separation", separation), ("singular_closeness", singular_closeness),
+                          ("tier1_separation", tier1_separation), ("tier1_closeness", tier1_closeness))
+        isfinite(value) && value >= 0 || error("near_correction_static_selection: $(name) must be finite and non-negative.")
+    end
+    tier1_separation <= separation || error("near_correction_static_selection: tier1_separation must not exceed separation.")
+    tier1_closeness <= singular_closeness ||
+        error("near_correction_static_selection: tier1_closeness must not exceed singular_closeness.")
+    mode = normalized_symmetry_mode(symmetry_mode)
+    transforms = SymmetryTransform[symmetry_transforms(mode; include_identity=true)...]
+    face_count = length(mesh.faces)
+    pairs = NearCorrectionStaticPair[]
+    selection = NearCorrectionStaticSelection(
+        transforms, pairs, Float64(separation), Float64(singular_closeness),
+        Float64(tier1_separation), Float64(tier1_closeness), Float64(band_tensor_split),
+    )
+    face_count == 0 && return selection
+    (separation > 0 || singular_closeness > 0) || return selection
+
+    vertices = [(SVector{3,Float64}(v[1]), SVector{3,Float64}(v[2]), SVector{3,Float64}(v[3])) for v in mesh.face_vertices]
+    centroids = [(v[1] + v[2] + v[3]) / 3 for v in vertices]
+    radii = [maximum(norm(p - centroids[i]) for p in vertices[i]) for i in 1:face_count]
+    diameters = [_near_static_diameter(v) for v in vertices]
+    reach = Float64(separation) * maximum(diameters)
+    cell = 2 * maximum(radii) + reach
+    cell > 0 || return selection
+    cell_of(point) = (Int(floor(point[1] / cell)), Int(floor(point[2] / cell)), Int(floor(point[3] / cell)))
+
+    for (transform_index, transform) in enumerate(transforms)
+        identity = transform_index == 1
+        trial_vertices = identity ? vertices : [reflect_vertices(transform, v) for v in vertices]
+        trial_centroids = identity ? centroids : [reflect_point(transform, c) for c in centroids]
+        buckets = Dict{NTuple{3,Int},Vector{Int}}()
+        for j in 1:face_count
+            push!(get!(() -> Int[], buckets, cell_of(trial_centroids[j])), j)
+        end
+        for i in 1:face_count
+            base = cell_of(centroids[i])
+            for dx in -1:1, dy in -1:1, dz in -1:1
+                neighbours = get(buckets, (base[1] + dx, base[2] + dy, base[3] + dz), nothing)
+                neighbours === nothing && continue
+                for j in neighbours
+                    dmax = max(diameters[i], diameters[j])
+                    norm(centroids[i] - trial_centroids[j]) - radii[i] - radii[j] <= separation * dmax || continue
+                    info = identity ? adjacency_info(mesh.faces[i], mesh.faces[j]) :
+                        geometric_adjacency_info(vertices[i], trial_vertices[j]; tolerance=Float64(image_tolerance))
+                    kind = _near_static_kind(info)
+                    if kind == NEAR_STATIC_KIND_REGULAR
+                        measure = near_correction_triangle_distance(vertices[i], trial_vertices[j]).distance / dmax
+                        measure < separation || continue
+                        tier = measure < tier1_separation ? NEAR_STATIC_TIER_EXACT : NEAR_STATIC_TIER_BAND
+                        order = tier == NEAR_STATIC_TIER_EXACT ? 0 :
+                            measure < band_tensor_split ? NEAR_STATIC_BAND_TENSOR_CLOSE : NEAR_STATIC_BAND_TENSOR_FAR
+                        push!(pairs, NearCorrectionStaticPair(i, j, transform_index, kind, tier, order, measure, (0, 0, 0, 0, 0)))
+                    else
+                        measure = near_correction_pair_closeness(
+                            vertices[i], trial_vertices[j],
+                            _near_static_shared_flags(info.test_vertices),
+                            _near_static_shared_flags(info.trial_vertices),
+                        )
+                        measure < singular_closeness || continue
+                        tier = measure < tier1_closeness ? NEAR_STATIC_TIER_EXACT : NEAR_STATIC_TIER_BAND
+                        order = tier == NEAR_STATIC_TIER_EXACT ? 0 : NEAR_STATIC_BAND_DUFFY
+                        push!(pairs, NearCorrectionStaticPair(
+                            i, j, transform_index, kind, tier, order, measure, singular_orientation_key(info),
+                        ))
+                    end
+                end
+            end
+        end
+    end
+    sort!(pairs; by=pair -> (pair.transform, pair.test_index, pair.trial_index))
+    return selection
 end

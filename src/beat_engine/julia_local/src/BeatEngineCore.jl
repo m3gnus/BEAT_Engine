@@ -1831,6 +1831,7 @@ function build_field_evaluation_cache(mesh::BoundaryMesh{T}, rule::TriangleRule{
 end
 
 include(joinpath(@__DIR__, "BeatEngineNearSelection.jl"))
+include(joinpath(@__DIR__, "BeatEngineNearStatic.jl"))
 include(joinpath(@__DIR__, "BeatEngineFieldGradient.jl"))
 include(joinpath(@__DIR__, "BeatEngineDenseSolve.jl"))
 include(joinpath(@__DIR__, "BeatEngineSweepOverlap.jl"))

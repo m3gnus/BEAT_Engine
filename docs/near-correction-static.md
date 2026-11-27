@@ -1,0 +1,172 @@
+# Static near correction: two-tier pairs and Taylor moments
+
+The `static` near-correction scheme re-integrates the face pairs that BEAT's
+fixed rules (the 6-point regular rule and Duffy order 4) get wrong on
+thin-walled exterior surfaces: faces of two walls a fraction of an element
+apart, caps of a wall end, and slivers. It selects those pairs once per mesh,
+integrates them once per request in Float64 as Taylor moments in the
+wavenumber, and rebuilds their operator blocks at each frequency by a short
+contraction, with no quadrature per frequency.
+
+This document is the BEAT side of the scheme: what is selected, what is
+stored, and how the moments are integrated. The code is
+`src/BeatEngineNearSelection.jl` (selection) and `src/BeatEngineNearStatic.jl`
+(moments, contraction); the tests are `tests/near_correction_static_tests.jl`.
+It does not yet change any assembly route: excluding the selected pairs from
+the regular and singular passes and adding their blocks is a later step.
+
+## Pair classification
+
+Both measures are scale-free. The diameter of a face is its longest edge.
+
+- **s**, for faces that share no vertex: the exact triangle-to-triangle
+  distance over the larger diameter of the two faces. Faces that cross are at
+  distance zero.
+- **closeness**, for faces that share a vertex, an edge or the whole face:
+  the smallest of the two faces' inverse aspects `2A/diameter^2` and the
+  distance of every non-shared vertex of either face to the other face over
+  the larger diameter. A coincident pair's closeness is its inverse aspect.
+
+The identity domain uses the mesh topology (shared vertex indices), as the
+singular cache does. Mirror images (`x`, `xy`, `ground`) are classified with
+`geometric_adjacency_info` at an absolute tolerance of 1e-8, the criterion the
+image singular caches route by, so a pair near a symmetry plane is touching or
+separated here exactly as it is in the assembly.
+
+`near_correction_static_selection(mesh, symmetry_mode; separation=0.5,
+singular_closeness=0.3, tier1_separation=0.1, tier1_closeness=0.15)` returns
+the set P of ordered pairs (each with its transform), in two tiers:
+
+| Tier | Pairs | Integration |
+|---|---|---|
+| 1 | s < 0.1; closeness < 0.15 | Exact static inner integrals, adaptive outer rule (below) |
+| band | 0.1 <= s < 0.25 | Conical tensor rule of order 16 on each face |
+| band | 0.25 <= s < 0.5 | Conical tensor rule of order 8 |
+| band | 0.15 <= closeness < 0.3 | Sauter-Schwab (Duffy) rule of order 12 |
+| outside P | everything else | BEAT's rules, unchanged |
+
+The band rules are the cheapest fixed rules that meet 1e-4 per block against
+a converged float64 reference in their ranges. Below s = 0.1 and closeness =
+0.15 no fixed rule does, which is why tier 1 exists.
+
+**Known gaps.** Closeness looks at vertices only. Two touching faces whose
+interiors fold close onto each other (a fin) while their free vertices
+project outside the other face keep a closeness above 0.15; no Duffy order
+converges on them, so the band's Duffy 12 errs by 1e-4 to order one. Duffy 12
+also misses 1e-4 (by up to about 3e-3) on a few strongly skewed vertex
+contacts with closeness 0.16 to 0.19. The golden vectors keep such pairs,
+flagged `exceeds_tier_gate`, and the tests mark them as known failures.
+
+## Moments
+
+With `G = exp(ikr)/(4 pi r)`, every Burton-Miller pair term is `exp(ikr)`
+times a k-independent factor:
+
+    exp(ikr)/r           = sum_n (ik)^n/n! r^(n-1)
+    exp(ikr)(ikr - 1)/r^3 = sum_n (n-1)(ik)^n/n! r^(n-3)
+
+so per pair and term n the scheme stores, in Float64 and each over 4 pi
+(`phi_i` the P1 test bases, `psi_j` the P1 trial bases, in vertex order):
+
+| Values | Moment |
+|---|---|
+| 1-9 | `Md[i,j] = int int phi_i psi_j r^(n-3) (y-x).n_y` (row-major) |
+| 10-12 | `Mk[i] = int int phi_i r^(n-3) (x-y).n_x` |
+| 13-21 | `Mg[i,j] = int int phi_i psi_j r^(n-1)` (row-major) |
+
+The full 25-value schema adds the row sums of `Mg` (values 22-24) and its total
+(25), which follow because the P1 bases sum to one. The `r^(n-3)` moments of
+n = 1 have the coefficient `n - 1 = 0` and are stored as zero.
+
+At signed wavenumber k (the outgoing wavenumber BEAT's pair kernel takes),
+`alpha_n = (ik)^n/n!` and `beta_n = (n-1) alpha_n`:
+
+    S   = row sums of sum_n alpha_n Mg          (P1 x DP0)
+    K'  = sum_n beta_n Mk                        (P1 x DP0)
+    D   = sum_n beta_n Md                        (P1 x P1)
+    H   = (curl_i . curl_j) total(sum alpha Mg) - k^2 (n_x . n_y) sum alpha Mg
+
+which is `_beat_cpu_accumulate_pair!` term by term; the tests check both
+phasor conventions. The moments are real; the phasor enters only through the
+sign of k.
+
+**Term count.** A pair with `x = k_max * reach` (reach: the largest
+vertex-to-vertex distance of the two faces) keeps the smallest `N > x` terms
+whose omitted tail `x^N/(N-1)!/(1 - x/N)` is below 1e-9 of the static term.
+**One real band** about k0 = 0 covers `k_max * reach <= 12`: at most about 48
+terms, and series cancellation below `exp(12) x 1e-16`, about 2e-11. Beyond it
+the build refuses, naming the remedy; complex bands about k0 != 0 are not
+implemented. `near_correction_static_blocks` refuses `|k| > k_max`.
+
+## Tier 1: exact statics
+
+For a test point x, the trial face's inner integrals are exact (Wilton et al.
+1984; Graglia 1993). With `d` the height of x over the trial plane along
+`n_y`, `rho0` its projection, and per edge e its outward in-plane normal
+`m_e`, the signed distance `P0_e` from `rho0` to the edge line, the edge
+coordinates `l-`, `l+` of its ends and `R0^2 = P0^2 + d^2`:
+
+    K_-1 = log((R+ + l+)/(R- + l-)),  K_0 = length,
+    K_q  = (q R0^2 K_(q-2) + l+ R+^q - l- R-^q)/(q+1)        (per edge)
+    Omega = sum_e [atan(P0 l+, R0^2 + |d| R+) - atan(P0 l-, R0^2 + |d| R-)]
+    I_-1 = -|d| Omega + sum_e P0_e K_-1,e
+    I_q  = (q d^2 I_(q-2) + sum_e P0_e K_q,e)/(q+2)            q >= 0
+    V_-3 = -sum_e m_e K_-1,e,   V_q = sum_e m_e K_(q+2),e/(q+2)  q >= -1
+
+where `I_q = int R^q` and `V_q = int (rho - rho0) R^q` over the trial face and
+`d I_-3 = sign(d) Omega` (zero in the trial plane). The P1 trial basis is
+affine, `psi_j(rho) = psi_j(rho0) + grad psi_j . (rho - rho0)`, so
+
+    int psi_j R^(n-1)                = psi_j(rho0) I_(n-1) + grad psi_j . V_(n-1)
+    int psi_j R^(n-3) (y-x).n_y      = -d [psi_j(rho0) I_(n-3) + grad psi_j . V_(n-3)]
+    int       R^(n-3) (x-y).n_x      = d (n_x.n_y) I_(n-3) - n_x . V_(n-3)
+
+for every term, the static ones (the solid angle and the edge-log terms
+included) and the higher ones alike. Degeneracies: the log takes the
+cancellation-free form on whichever side of the edge's foot `rho0` lies; an
+edge line through `rho0` contributes no angle; `|d|` below 1e-12 of the face
+size is the plane itself.
+
+The outer integral runs over fans of the test face anchored where the
+integrand is singular: the third vertex for an edge contact (the contact edge
+opposite it, approached with `v = 1 - (1 - s)^2` so the edge-log becomes
+`t log t`), the shared vertex for a vertex contact, the centroid for a
+coincident pair, and the test face's closest point to the trial face for a
+separated pair. Each fan is a unit square of tensor Gauss-Kronrod 7/15
+panels, split in the direction whose embedded Gauss rule disagrees, until the
+summed static-term estimate is below 3e-7 (relative to the static `Mg`, and
+for the `r^-3` moments to the larger of their size and `Mg` over the
+diameter), and never below a contact floor of 1e-6 of the smaller face
+height. A floor of 1e-4 leaves up to 3e-6 on a vertex contact folded over a
+sliver; at 1e-6 every tier 1 golden pair is within 5e-8 of its reference.
+Terms n >= 1 are integrated once more on the final panels with the embedded
+7-point Gauss rule.
+
+## Golden pair vectors
+
+`tests/fixtures/near_correction_static_golden.json` holds about 200 synthetic
+pairs (coincident slivers down to aspect 50, edge contacts from 3-degree folds
+to coplanar fans and 90-degree caps, vertex contacts, parallel walls at gaps
+down to s = 0.005, coplanar gaps across slivers, and mirror images at a
+symmetry plane), each with its geometry as integrated, its classification and
+the first eight terms of its 25-value moments. The references use the exact
+inner integrals with an outer tolerance of 1e-11 and a contact floor of 1e-9;
+each pair also records an independent check where one converges (Duffy 24
+against 32 for touching pairs with closeness >= 0.15, tensor 40 against 48 for
+separated pairs with s >= 0.1). `scripts/near_correction_static_golden.jl`
+regenerates the file; a regenerated file is a new baseline and goes through
+the fixture manifest like any other.
+
+The tests require, per pair and at k times the diameter of 0.05, 0.3 and 1,
+Burton-Miller blocks `A = -D + (i/k) H` and `C = S + (i/k) K'` within 1e-6 of
+the reference for tier 1 and 1e-4 for the band, except the flagged gaps.
+
+## Cache and diagnostics
+
+`build_near_correction_static_moments(mesh, selection; k_max)` integrates
+every pair of P, largest first on all Julia threads, and returns a
+`NearCorrectionStaticMoments` with the per-pair term counts and offsets, the
+curl and normal products the contraction needs, and `build_seconds` (wall),
+`tier1_seconds` and `band_seconds` (summed over threads), tier 1 panel
+counts, panels left at the contact floor and pairs whose estimate did not
+converge within 4,000 panels.
