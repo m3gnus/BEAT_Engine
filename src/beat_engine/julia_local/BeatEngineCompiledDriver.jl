@@ -1117,10 +1117,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     direct_metal_assembly = backend == :metal && requested_assembly == "direct_system" &&
         metal_direct_assembly_available()
     near_options = BeatEngineCore.near_correction_static_options(options)
-    if near_options !== nothing
-        refusal = BeatEngineCore.near_correction_static_backend_refusal(backend)
-        refusal === nothing || error(refusal)
-    end
+    near_options === nothing || BeatEngineCore.require_near_correction_static_backend(backend)
     assembly_mode = direct_cpu_assembly || direct_cuda_assembly || direct_metal_assembly ? "direct_system" : "operator_matrices"
     symmetry_mode = BeatEngineCore.normalized_symmetry_mode(get(options, "symmetry", "off"))
     sound_speed = FloatType(unbounded_region["sound_speed_m_per_s"])
@@ -1614,8 +1611,6 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 "interface_count" => 0,
                 "regular_quadrature_mode" => selection.mode,
                 "regular_quadrature_order" => selection.order,
-                "near_correction" => near_static === nothing ? nothing :
-                    BeatEngineCore.near_correction_static_diagnostics(near_static),
                 large_panel_diagnostics(large_panel_status)...,
                 "blas_threads" => cpu_blas_threads,
                 "timings" => Dict(
@@ -1626,6 +1621,9 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                     "cache_setup_s" => 0.0,
                 ),
             )
+            # Present only with the correction on, so results without it keep their bytes.
+            near_static === nothing ||
+                (diagnostics["near_correction"] = BeatEngineCore.near_correction_static_diagnostics(near_static))
             if has_transducers
                 diagnostics["exterior_lumped_network"] = Dict(
                     "termination" => "shorted", "precision" => "float64",
@@ -3130,8 +3128,7 @@ function solve_request_impl(request; event_mode=false)
     near_options = BeatEngineCore.near_correction_static_options(solver_options)
     near_static = nothing
     if near_options !== nothing
-        refusal = BeatEngineCore.near_correction_static_backend_refusal(bem_backend)
-        refusal === nothing || error(refusal)
+        BeatEngineCore.require_near_correction_static_backend(bem_backend)
         cache_frequency_invariant || error(
             "The static near correction is built once per request and needs the frequency-invariant cache. Set " *
             "cache_frequency_invariant to true, or turn the near correction off.",
@@ -3794,8 +3791,6 @@ function solve_request_impl(request; event_mode=false)
                     hasproperty(coupled_system.condensation, :analysis_reused) &&
                     coupled_system.condensation.analysis_reused,
                 "symmetry" => String(symmetry_mode),
-                "near_correction" => near_static === nothing ? nothing :
-                    BeatEngineCore.near_correction_static_diagnostics(near_static),
                 "formulation" => String(coupled_system.formulation),
                 "interface_flux_discretization" => "power_consistent_projected_dp0",
                 "flux_conservation_measure" => "FEM geometric area versus BEM geometric area",
@@ -3964,6 +3959,8 @@ function solve_request_impl(request; event_mode=false)
                     solution.all_bem_replay_error for solution in solutions
                 )
             end
+            near_static === nothing ||
+                (diagnostics["near_correction"] = BeatEngineCore.near_correction_static_diagnostics(near_static))
             diagnostics["fem_interior_residual"] = use_condensed_solver && reconstruct_interior ?
                 maximum(solution.fem_interior_residual for solution in solutions) : nothing
             diagnostics["fem_interior_reconstruction"] = !use_condensed_solver ? "monolithic" :

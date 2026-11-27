@@ -207,6 +207,7 @@ function build_metal_regular_assembly_cache(
         image_singular_pair_count += host_image_cache.pair_count
     end
 
+    bitmapped = near_static !== nothing && near_correction_static_pair_count(near_static) > 0
     return MetalRegularAssemblyCache{T,typeof(host_cache)}(
         host_cache,
         MtlArray(face_vertices),
@@ -237,27 +238,17 @@ function build_metal_regular_assembly_cache(
         Ref{Any}(nothing),
         Ref{Any}(nothing),
         near_static,
-        near_static === nothing ? Any[MtlArray(UInt32[0])] :
-            Any[MtlArray(near_correction_static_bitmap_words(near_static, transform_index))
-                for transform_index in 1:(length(image_transforms) + 1)],
-        near_static === nothing ? Int32(0) : Int32(near_correction_static_bitmap_row_words(length(mesh.faces))),
+        # A plan of zero pairs needs no bitmap: the placeholder and a row width of 0, as without a plan.
+        bitmapped ? Any[MtlArray(near_correction_static_bitmap_words(near_static, transform_index))
+                        for transform_index in 1:(length(image_transforms) + 1)] : Any[MtlArray(UInt32[0])],
+        bitmapped ? Int32(near_correction_static_bitmap_row_words(length(mesh.faces))) : Int32(0),
     )
 end
 
 """The exclusion bitmap and row width the pair kernels read for transform `transform_number` (1 = identity)."""
 function _metal_near_static_bitmap(cache::MetalRegularAssemblyCache, transform_number::Int)
-    cache.near_static === nothing && return cache.near_static_bitmaps[1], Int32(0)
+    cache.near_static_row_words == 0 && return cache.near_static_bitmaps[1], Int32(0)
     return cache.near_static_bitmaps[transform_number], cache.near_static_row_words
-end
-
-"""The plan an assembly uses: the cache's. Refuses a different one passed explicitly."""
-function _metal_near_static_resolve(near_static, cache::MetalRegularAssemblyCache)
-    near_static === nothing && return cache.near_static
-    cache.near_static === near_static || error(
-        "The Metal assembly cache was prepared for a different static near correction than the one requested. " *
-        "Build the cache with the same plan (build_metal_regular_assembly_cache(...; near_static=plan)).",
-    )
-    return near_static
 end
 
 function release_metal_regular_assembly_cache!(cache::MetalRegularAssemblyCache)

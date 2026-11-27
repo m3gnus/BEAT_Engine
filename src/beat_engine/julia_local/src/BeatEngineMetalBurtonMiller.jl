@@ -651,8 +651,12 @@ function assemble_burton_miller_neumann_system_metal(
     normalized_mode = normalized_symmetry_mode(symmetry_mode)
     device_cache.symmetry_mode == normalized_mode ||
         error("Metal assembly cache symmetry mode $(device_cache.symmetry_mode) does not match requested $(normalized_mode).")
-    near_static = _metal_near_static_resolve(near_static, device_cache)
+    near_static = _near_static_resolve(near_static, device_cache)
     _near_static_require_singular(near_static, skip_singular)
+    (near_static === nothing || device_singular_cache === nothing || singular_cache !== nothing) || error(
+        "With the static near correction, pass the host singular cache the device singular cache was built " *
+        "from (filtered for the plan), so the assembly can check it.",
+    )
     q_host = q_neumann isa AbstractMatrix ? q_neumann : reshape(q_neumann, :, 1)
     size(q_host, 1) == dp0_space.global_dof_count ||
         error("Fused Metal Burton-Miller assembly needs one Neumann row per DP0 dof.")

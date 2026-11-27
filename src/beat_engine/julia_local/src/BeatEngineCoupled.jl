@@ -1144,10 +1144,7 @@ function prepare_coupled_cache(
     )
     bem_backend in (:cpu, :cuda, :rocm, :metal) ||
         error("Unsupported coupled BEM backend: $bem_backend. Expected :cpu, :cuda, :rocm, or :metal.")
-    if near_static !== nothing
-        refusal = BeatEngineCore.near_correction_static_backend_refusal(bem_backend)
-        refusal === nothing || error(refusal)
-    end
+    near_static === nothing || BeatEngineCore.require_near_correction_static_backend(bem_backend)
     resolve_coupled_bem_assembly(coupled_bem_assembly, bem_backend, false)
     normalized_symmetry = BeatEngineCore.normalized_symmetry_mode(symmetry_mode)
     validate_symmetry_fundamental_domain!(bem_mesh, normalized_symmetry)

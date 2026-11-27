@@ -41,8 +41,7 @@ const _NEAR_STATIC_NONE = Int32[]
 `excluded[t][i]` lists, sorted, the trial faces j whose pair (i, j) under
 transform t is in P; transform 1 is the identity and transform 1 + m is
 `symmetry_image_transforms(symmetry_mode)[m]`, the order every assembly cache
-holds its images in. `blocks` is per-frequency scratch for the contracted pair
-blocks (one row per pair of P).
+holds its images in.
 """
 struct NearCorrectionStaticPlan
     moments::NearCorrectionStaticMoments
@@ -125,6 +124,29 @@ function _near_static_check(plan::NearCorrectionStaticPlan, mesh::BoundaryMesh, 
 end
 _near_static_check(::Nothing, mesh, symmetry_mode, indices) = nothing
 
+"""The plan an assembly uses: the one passed, else its cache's (CPU or Metal assembly cache).
+
+Refuses a plan that differs from the one the cache's image singular caches
+were filtered for.
+"""
+function _near_static_resolve(near_static, cache)
+    cache === nothing && return near_static
+    near_static === nothing && return cache.near_static
+    cache.near_static === near_static || error(
+        "The assembly cache was prepared for a different static near correction than the one requested. " *
+        "Build the cache with the same plan (near_static=plan).",
+    )
+    return near_static
+end
+
+"""Refuse the static plan together with the tensor near-pair caches (both would correct the same pairs)."""
+function _near_static_require_alone(near_static, near_caches...)
+    near_static !== nothing && any(cache -> cache !== nothing, near_caches) && error(
+        "The static near correction replaces the tensor near-pair correction; pass one of them, not both.",
+    )
+    return nothing
+end
+
 """Refuse a plan on an assembly that skips the singular corrections: P's touching
 pairs would be added while the rest of the touching pairs are left out."""
 function _near_static_require_singular(near_static, skip_singular::Bool)
@@ -206,6 +228,18 @@ function _near_static_contract(plan::NearCorrectionStaticPlan, k::Real; threaded
     return blocks
 end
 
+"""Contract P at signed wavenumber `k` and call `f(rows, columns, dp0, block)` for every pair:
+the test face's P1 rows, the trial face's P1 columns and DP0 column, and its four blocks."""
+function _near_static_foreach_block(f, plan::NearCorrectionStaticPlan, p1_space::P1Space, dp0_space::DP0Space, k::Real)
+    near_correction_static_pair_count(plan) == 0 && return 0
+    blocks = _near_static_contract(plan, k)
+    @inbounds for (index, pair) in enumerate(plan.moments.selection.pairs)
+        f(p1_space.local_to_global[pair.test_index], p1_space.local_to_global[pair.trial_index],
+          dp0_space.local_to_global[pair.trial_index], blocks[index])
+    end
+    return length(blocks)
+end
+
 """Add P's blocks at signed wavenumber `k` to the four operators (standard, untransposed storage).
 
 `single_layer` and `adjoint_double_layer` are P1 x DP0, `double_layer` and
@@ -215,17 +249,11 @@ after the regular and singular passes and before the symmetry row weights.
 function near_correction_static_add_operators!(
     operators, plan::NearCorrectionStaticPlan, p1_space::P1Space, dp0_space::DP0Space, k::Real,
 )
-    near_correction_static_pair_count(plan) == 0 && return 0
-    blocks = _near_static_contract(plan, k)
     C = eltype(operators.double_layer)
     single, double, adjoint, hyper = operators.single_layer, operators.double_layer,
         operators.adjoint_double_layer, operators.hypersingular
-    @inbounds for (index, pair) in enumerate(plan.moments.selection.pairs)
-        block = blocks[index]
-        rows = p1_space.local_to_global[pair.test_index]
-        columns = p1_space.local_to_global[pair.trial_index]
-        dp0 = dp0_space.local_to_global[pair.trial_index]
-        for i in 1:3
+    return _near_static_foreach_block(plan, p1_space, dp0_space, k) do rows, columns, dp0, block
+        @inbounds for i in 1:3
             row = rows[i]
             single[row, dp0] += C(block.single_layer[i])
             adjoint[row, dp0] += C(block.adjoint_double_layer[i])
@@ -235,76 +263,51 @@ function near_correction_static_add_operators!(
             end
         end
     end
-    return length(blocks)
 end
 
-# lhs entry = -D + eta H, rhs block (times q) = -S - eta K', as the fused
-# Burton-Miller kernels combine them (`_beat_cpu_bm_pair_blocks`).
-@inline function _near_static_bm_blocks(block, coupling::ComplexF64)
-    lhs = -block.double_layer + coupling * block.hypersingular
-    rhs = -block.single_layer - coupling * block.adjoint_double_layer
-    return lhs, rhs
+# The Burton-Miller combination of one pair: lhs -D + eta H (3x3) and the
+# right-hand-side block -S - eta K' (3x1), as the fused kernels form them
+# (`_beat_cpu_bm_pair_blocks`), in the destination's element type.
+function _near_static_foreach_bm_block(f, plan, p1_space, dp0_space, k, coupling, ::Type{C}) where {C}
+    eta = ComplexF64(coupling)
+    return _near_static_foreach_block(plan, p1_space, dp0_space, k) do rows, columns, dp0, block
+        lhs = C.(-block.double_layer + eta * block.hypersingular)
+        rhs = C.(-block.single_layer - eta * block.adjoint_double_layer)
+        f(rows, columns, dp0, lhs, rhs)
+    end
 end
 
 """Add P's Burton-Miller blocks to a fused system: `lhs += -D + eta H`, `rhs += (-S - eta K') q`.
 
 `q_neumann` is DP0 x drives; `coupling` is `burton_miller_coupling(k)` at the
-same signed `k`. Before the symmetry row weights and the identity blocks.
+same signed `k`. Before the symmetry row weights and the identity blocks. The
+scatter is the fused regular pass's own (`_beat_cpu_bm_scatter!`).
 """
 function near_correction_static_add_burton_miller!(
     lhs, rhs, q_neumann, plan::NearCorrectionStaticPlan, p1_space::P1Space, dp0_space::DP0Space, k::Real, coupling,
 )
-    near_correction_static_pair_count(plan) == 0 && return 0
-    blocks = _near_static_contract(plan, k)
-    C = eltype(lhs)
-    eta = ComplexF64(coupling)
-    drive_count = size(q_neumann, 2)
-    @inbounds for (index, pair) in enumerate(plan.moments.selection.pairs)
-        lhs_block, rhs_block = _near_static_bm_blocks(blocks[index], eta)
-        rows = p1_space.local_to_global[pair.test_index]
-        columns = p1_space.local_to_global[pair.trial_index]
-        dp0 = dp0_space.local_to_global[pair.trial_index]
-        for i in 1:3
-            row = rows[i]
-            coefficient = C(rhs_block[i])
-            for drive in 1:drive_count
-                rhs[row, drive] += coefficient * q_neumann[dp0, drive]
-            end
-            for j in 1:3
-                lhs[row, columns[j]] += C(lhs_block[i, j])
-            end
-        end
+    return _near_static_foreach_bm_block(plan, p1_space, dp0_space, k, coupling, eltype(lhs)) do rows, columns, dp0, a, c
+        _beat_cpu_bm_scatter!(lhs, rhs, q_neumann, rows, columns, dp0, a, c, Val(false))
     end
-    return length(blocks)
 end
 
 """Add P's blocks to the combined coupled assembly's retained A and -C.
 
 `a += -D + eta H` (P1 x P1) and `negative_c += -S - eta K'` (P1 x DP0): the
 combined kernels hold -C until the row weighting flips its sign, so this adds
--ΔC. Before that step.
+-dC. Before that step.
 """
 function near_correction_static_add_combined!(
     a, negative_c, plan::NearCorrectionStaticPlan, p1_space::P1Space, dp0_space::DP0Space, k::Real, coupling,
 )
-    near_correction_static_pair_count(plan) == 0 && return 0
-    blocks = _near_static_contract(plan, k)
-    C = eltype(a)
-    eta = ComplexF64(coupling)
-    @inbounds for (index, pair) in enumerate(plan.moments.selection.pairs)
-        lhs_block, rhs_block = _near_static_bm_blocks(blocks[index], eta)
-        rows = p1_space.local_to_global[pair.test_index]
-        columns = p1_space.local_to_global[pair.trial_index]
-        dp0 = dp0_space.local_to_global[pair.trial_index]
-        for i in 1:3
-            row = rows[i]
-            negative_c[row, dp0] += C(rhs_block[i])
+    return _near_static_foreach_bm_block(plan, p1_space, dp0_space, k, coupling, eltype(a)) do rows, columns, dp0, lhs, rhs
+        @inbounds for i in 1:3
+            negative_c[rows[i], dp0] += rhs[i]
             for j in 1:3
-                a[row, columns[j]] += C(lhs_block[i, j])
+                a[rows[i], columns[j]] += lhs[i, j]
             end
         end
     end
-    return length(blocks)
 end
 
 # ---------------------------------------------------------------------------
@@ -372,7 +375,9 @@ function near_correction_static_options(options)
     enabled = get(options, "near_correction_enabled", false)
     enabled isa Bool || error("solver_options.near_correction_enabled must be true or false.")
     enabled || return nothing
-    scheme = lowercase(strip(String(get(options, "near_correction_scheme", "static"))))
+    raw_scheme = get(options, "near_correction_scheme", "static")
+    raw_scheme isa AbstractString || error("solver_options.near_correction_scheme must be a string: \"static\".")
+    scheme = lowercase(strip(String(raw_scheme)))
     scheme in NEAR_CORRECTION_SCHEMES || error(
         "solver_options.near_correction_scheme $(repr(scheme)) is not available in compiled solves; the compiled " *
         "driver implements \"static\". Set near_correction_scheme to \"static\", or turn the near correction off.",
@@ -410,5 +415,12 @@ function near_correction_static_backend_refusal(backend::Symbol)
             "Metal needs the Metal backend, which this worker has not loaded. Choose CPU, or turn the near correction off."
         return _near_static_metal_modes_refusal()
     end
+    return nothing
+end
+
+"""Throw `near_correction_static_backend_refusal(backend)` when there is one."""
+function require_near_correction_static_backend(backend::Symbol)
+    refusal = near_correction_static_backend_refusal(backend)
+    refusal === nothing || error(refusal)
     return nothing
 end

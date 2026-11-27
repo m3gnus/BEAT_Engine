@@ -71,7 +71,7 @@ end
     absent = near_request(enabled=false)
     delete!(absent["solver_options"], "near_correction_enabled")
     @test captured_result(absent)["quantities"] == off["quantities"]
-    @test off["diagnostics"]["near_correction"] === nothing
+    @test !haskey(off["diagnostics"], "near_correction")
     direct = captured_result(near_request())
     operators = captured_result(near_request(assembly="operator_matrices"))
     near = direct["diagnostics"]["near_correction"]

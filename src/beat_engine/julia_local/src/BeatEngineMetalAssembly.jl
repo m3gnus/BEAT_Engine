@@ -51,14 +51,16 @@ function _assemble_regular_galerkin_operators_metal_native(
     native_cache.symmetry_mode == normalized_mode ||
         error("Metal assembly cache symmetry mode $(native_cache.symmetry_mode) does not match requested $(normalized_mode).")
     singular_mode = _normalized_metal_singular_mode()
-    near_static = _metal_near_static_resolve(near_static, native_cache)
+    near_static = _near_static_resolve(near_static, native_cache)
     if near_static !== nothing
-        (near_correction_cache === nothing && image_near_correction_cache === nothing) || error(
-            "The static near correction replaces the tensor near-pair correction; pass one of them, not both.",
-        )
+        _near_static_require_alone(near_static, near_correction_cache, image_near_correction_cache)
         refusal = _near_static_metal_modes_refusal()
         refusal === nothing || error(refusal)
         _near_static_require_singular(near_static, skip_singular)
+        (metal_singular_cache === nothing || singular_cache !== nothing) || error(
+            "With the static near correction, pass the host singular cache the device singular cache was built " *
+            "from (filtered for the plan), so the assembly can check it.",
+        )
     end
 
     operators = nothing

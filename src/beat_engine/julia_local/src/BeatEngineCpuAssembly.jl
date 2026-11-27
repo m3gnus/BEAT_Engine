@@ -585,21 +585,6 @@ function build_beat_cpu_assembly_cache(
     )
 end
 
-"""The static near-correction plan an assembly uses: the one passed, else the cache's.
-
-Refuses a plan that differs from the one the cache's image singular caches
-were filtered for.
-"""
-function _near_static_resolve(near_static, cpu_cache)
-    cpu_cache === nothing && return near_static
-    near_static === nothing && return cpu_cache.near_static
-    cpu_cache.near_static === near_static || error(
-        "The CPU assembly cache was prepared for a different static near correction than the one requested. " *
-        "Build the cache with the same plan (build_beat_cpu_assembly_cache(...; near_static=plan)).",
-    )
-    return near_static
-end
-
 function _beat_cpu_accumulate_image_singular_delta_test!(
     single_layer,
     double_layer,
@@ -792,9 +777,7 @@ function assemble_regular_galerkin_operators_cpu(
     k = outgoing_wavenumber(k)
     symmetry_mode = normalized_symmetry_mode(symmetry_mode)
     near_static = _near_static_resolve(near_static, cpu_cache)
-    near_static !== nothing && (near_correction_cache !== nothing || image_near_correction_cache !== nothing) && error(
-        "The static near correction replaces the tensor near-pair correction; pass one of them, not both.",
-    )
+    _near_static_require_alone(near_static, near_correction_cache, image_near_correction_cache)
     large_panels === nothing || !skip_singular || error("Large-panel integration corrects the singular pass; it cannot skip it.")
     _large_panel_require_singular_order(large_panels, singular_order)
     large_panels === nothing || (near_correction_cache === nothing && image_near_correction_cache === nothing) ||
