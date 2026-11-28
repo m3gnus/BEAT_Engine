@@ -158,7 +158,7 @@ Ran at `0db6abe` (code as at `6f447ce`).
 ### Q1's analytic miss
 
 - **It is not the correction's doing.** With the correction off, Re z_L
-  comes out negative (ratio -0.8 to -565): the uncorrected thin-walled tube is
+  comes out negative (ratio -0.84 to -567): the uncorrected thin-walled tube is
   unusable. With it on, the ratio is 0.97-1.01.
 - **Every engine misses, the oracle by more.** Metal-BEM's ratio is
   0.953-0.987 (worst 3.2-4.7% off). BEAT on agrees with Metal-BEM's end
