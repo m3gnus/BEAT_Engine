@@ -5,7 +5,9 @@ amended them: Q0, Q1 (fourth amendment), Q2 (sixth: mode check dropped),
 Q3, Q4, Q5 (third), Q6, Q7 and Q8, plus G-phasor and G-near. G-routes passes
 on the CPU (1e-12) but not on Metal: Metal's operators differ from the CPU's
 Float32 operators by up to 1.0e-5 against the frozen 1e-6. G-speed was not
-run. This record is the
+run: the frozen stop rule covers analytic and energy gates only, and G-speed
+was held by the coordinator's instruction to apply it to every gate, pending
+the owner's decision on G-routes. This record is the
 evidence for the decision. The raw results and the
 harness are kept with the project's qualification records, outside this
 repository; the numbers here are copied from them.
@@ -216,7 +218,7 @@ investigated separately.
 - **The result.** On every engine, correction on or off, no band holds a
   resonance. At the loudest node, |p| across +-5% of the first mode rises
   smoothly by 11% with 2 degrees of phase change; across the second and third
-  it has broad minima near -1% and -3% and rises to the band edges, with no
+  it has broad minima near -1% and -4% and rises to the band edges, with no
   sharp peak. The refined bands sit at the coarse edges and stay flat.
 - **It is not the correction's doing.** On Q2 the correction moves the
   driver's velocity and current by 4.7e-10 against the pin.
