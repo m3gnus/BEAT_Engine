@@ -130,5 +130,7 @@ What has run instead:
 
 - **Unit tests.** On the CPU at this branch: G-routes, Q8 bit-identity, both
   phasor conventions and the refusals.
-- **Not yet on Metal hardware.** The Metal counterparts run through the Metal
-  test files and have not yet run on this tip.
+- **On Metal hardware**, at `6f447ce`: the Metal route tests (including the
+  large-panel combination) 176 passed, the large-panel tests 151, the host
+  tests 1,387, kernel coverage 84 after regenerating the inventory, and the
+  compiled Metal near-correction tests 23.
