@@ -201,7 +201,7 @@ investigated separately.
 | Q7 | G-noreg-off; Metal vs CPU (on) | bit-identical; 1.1e-7 | | yes |
 | Q3 tube with FEM interior | G-analytic (Re and Im within 2e-2, floors) | Re at most 1.10e-2, Im 6.2e-3 | same | yes |
 | Q3 | G-energy; G-noreg-off | \|E-1\| 1.8e-3; bit-identical | 2.0e-3 | yes |
-| Q2 cavity | G-noreg-off (CPU and Metal); on vs pin; Metal vs CPU (on) | bit-identical; 4.7e-10; 1.6e-7 | bit-identical; 0 | yes |
+| Q2 cavity | G-noreg-off (CPU and Metal); on vs pin; Metal vs CPU (on) | bit-identical; 4.7e-10; 1.6e-7 | bit-identical; 0 (below Float32 resolution; 98 pairs selected) | yes |
 | Q2 | G-energy (1e-2) | \|E-1\| 4.1e-3 | 7.8e-3 | yes |
 | Q2 | information (sixth round dropped the mode check): modes within 5% of analytic | no resonance located within +-5% of any mode | same | (info) |
 | Q6 single-driver FEM model (regression case) | G-energy (1e-2); within 2e-3 of the pin; G-noreg-off | 0.9997-0.9999; 4.5e-5; bit-identical | same; Metal vs CPU 1.7e-5 | yes |
@@ -236,9 +236,14 @@ investigated separately.
 | G-routes, CPU routes against each other (Float64), tube quarter and baffle half | at most 6.6e-15 | yes |
 | **G-routes, Metal against CPU Float32 operators, within 1e-6** | **H, fused LHS and combined A up to 1.0e-5; S, D up to 1.3e-6; K', RHS and C below 1e-6** | **no** |
 
-- Metal's H is closer to the CPU Float64 operators (1.4e-6) than CPU Float32 is
-  (1.0e-5 between the two Float32 engines), so most of the gap is Float32
-  rounding on the CPU side; against Float64, Metal is still 0.6-3.4e-6.
+- On H, Metal is 1.4e-6 (tube quarter) and 1.3e-6 (baffle half) from the CPU
+  Float64 operators. CPU Float32 against Float64 was not measured; by the
+  triangle inequality it is at least 8.8e-6 and 4.9e-6 there, so for H Metal
+  is the closer of the two Float32 engines and most of the 1.0e-5 between them
+  is CPU Float32 rounding. For K', Metal is nearer CPU Float32 (2-4e-7) than
+  Float64 (1.2-3.4e-6), as expected when both share a Float32 error.
+- Against Float64, Metal misses 1e-6 too (up to 3.4e-6), so the frozen gate
+  fails against either reference.
 - The Metal route unit tests hold Metal to the CPU at 2e-5; the frozen C4 gate
   is 1e-6. Whether Metal meets 1e-6 with the correction off was not measured
   (the G-routes script runs with it on).
