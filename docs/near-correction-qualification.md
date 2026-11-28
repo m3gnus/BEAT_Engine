@@ -1,12 +1,11 @@
 # Static near correction: qualification record (C4)
 
-Status: **stopped at the cavity case (Q2).** Q0, Q1 (owner's fourth
-amendment), Q3, Q4, Q5 (third amendment), Q7, Q8 and G-phasor pass. The owner's
-fifth amendment judges Q2 on the same mesh, with its mode offsets as
-information, provided no mode is more than 5% from analytic. No engine shows a
-cavity resonance within 5% of any of the three analytic modes, with the
-correction on or off, so that condition stops C4. Q6, G-routes, G-near and
-G-speed were not run on this branch. This record is the
+Status: **stopped at G-routes on Metal.** Every case gate passes as the owner
+amended them: Q0, Q1 (fourth amendment), Q2 (sixth: mode check dropped),
+Q3, Q4, Q5 (third), Q6, Q7 and Q8, plus G-phasor and G-near. G-routes passes
+on the CPU (1e-12) but not on Metal: Metal's operators differ from the CPU's
+Float32 operators by up to 1.0e-5 against the frozen 1e-6. G-speed was not
+run. This record is the
 evidence for the decision. The raw results and the
 harness are kept with the project's qualification records, outside this
 repository; the numbers here are copied from them.
@@ -186,10 +185,13 @@ on every engine, which was that mismatch, not a solver property.
   reference (Levine-Schwinger with wall thickness) or against the oracle on
   the same mesh is the owner's decision.
 
-## Coupled cases (Q2, Q3, Q7)
+## Coupled cases (Q2, Q3, Q6, Q7)
 
-Q3 and Q7 ran at `2ea03dc`, Q2 (all six engines) at `eac6670`; code as at
-`6f447ce`.
+Q3 and Q7 ran at `2ea03dc`, Q2 (all six engines) at `eac6670`, Q6 at
+`2612da1`; code as at `6f447ce`. The sixth amendment (owner, after the Q2
+result) drops Q2's analytic mode check from this qualification and judges Q2
+on its no-regression, parity and energy gates, which pass; the cavity is to be
+investigated separately.
 
 | Case | Gate | CPU on | Metal on | Pass |
 |---|---|---|---|---|
@@ -199,7 +201,8 @@ Q3 and Q7 ran at `2ea03dc`, Q2 (all six engines) at `eac6670`; code as at
 | Q3 | G-energy; G-noreg-off | \|E-1\| 1.8e-3; bit-identical | 2.0e-3 | yes |
 | Q2 cavity | G-noreg-off (CPU and Metal); on vs pin; Metal vs CPU (on) | bit-identical; 4.7e-10; 1.6e-7 | bit-identical; 0 | yes |
 | Q2 | G-energy (1e-2) | \|E-1\| 4.1e-3 | 7.8e-3 | yes |
-| **Q2** | **fifth round's condition: every mode within 5% of analytic** | **no resonance located within +-5% of any mode** | **same** | **no** |
+| Q2 | information (sixth round dropped the mode check): modes within 5% of analytic | no resonance located within +-5% of any mode | same | (info) |
+| Q6 single-driver FEM model (regression case) | G-energy (1e-2); within 2e-3 of the pin; G-noreg-off | 0.9997-0.9999; 4.5e-5; bit-identical | same; Metal vs CPU 1.7e-5 | yes |
 
 ### Q2: no cavity resonance near the analytic modes
 
@@ -220,14 +223,30 @@ Q3 and Q7 ran at `2ea03dc`, Q2 (all six engines) at `eac6670`; code as at
 - **What it means is open.** The response does not show the rigid-box modes
   the gate assumes; whether the case (driver-loaded cavity, damping, the
   analytic box dimensions) or the coupled solve is the cause is not settled
-  here. The owner's 5% condition stops C4.
+  here; it is a separate investigation.
+
+## G-near and G-routes (at `2612da1`)
+
+| Gate | Result | Pass |
+|---|---|---|
+| G-near, tubes (t/a = 0.01), thin-walled horn, thin baffle: tier 1 within 1e-6 of a converged reference | at most 9.1e-9 (150 sampled pairs per tier and k) | yes |
+| G-near, band within 1e-4 | at most 7.5e-5 (thin-walled horn) | yes |
+| G-routes, CPU routes against each other (Float64), tube quarter and baffle half | at most 6.6e-15 | yes |
+| **G-routes, Metal against CPU Float32 operators, within 1e-6** | **H, fused LHS and combined A up to 1.0e-5; S, D up to 1.3e-6; K', RHS and C below 1e-6** | **no** |
+
+- Metal's H is closer to the CPU Float64 operators (1.4e-6) than CPU Float32 is
+  (1.0e-5 between the two Float32 engines), so most of the gap is Float32
+  rounding on the CPU side; against Float64, Metal is still 0.6-3.4e-6.
+- The Metal route unit tests hold Metal to the CPU at 2e-5; the frozen C4 gate
+  is 1e-6. Whether Metal meets 1e-6 with the correction off was not measured
+  (the G-routes script runs with it on).
+- The gate is not widened here; the owner decides.
+
 
 ## Not run
 
 By the stop rule, none of the following ran on this branch:
 
-- Q6 (the single-driver FEM model);
-- G-routes and G-near on real meshes;
 - G-speed.
 
 Their harness is ready.
