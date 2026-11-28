@@ -3,7 +3,9 @@
 Status: **stopped at the thin-walled horn (Q5) by the stop rule.** Q0 passes;
 Q5 misses the energy gate at 90-121 Hz, outside the accepted 20-45 Hz
 residual. Q1-Q4, Q6-Q8, G-routes, G-near, G-phasor and G-speed were not run
-on this branch, by that rule. This record is the evidence for the decision.
+on this branch, by that rule. This record is the evidence for the decision. The raw results and the
+harness are kept with the project's qualification records, outside this
+repository; the numbers here are copied from them.
 
 ## What was qualified
 
@@ -75,7 +77,7 @@ Results on this branch are bit-identical to the pre-rebase branch.
 | G-self vs Metal-BEM | 4.04e-3 | 4.01e-3 | yes |
 | G-small outside 20-45 Hz | Re Z at most 1.23e-2 | 1.23e-2 | yes |
 | G-small within 20-45 Hz | Re Z 3.6e-2 above the floor; 3.5e-4 below it | same | accepted residual |
-| G-energy within 20-45 Hz | down to 0.872 at 20 Hz; 0.957 at 40 Hz | same | see note |
+| G-energy within 20-45 Hz, above the floor | 0.928 at 33.0 Hz, 0.943 at 36.5 Hz, 0.957 at 40.3 Hz (20-30 Hz is below the floor, not gated) | same | open: below the stated 0.957 at 33-36 Hz, see note |
 | **G-energy outside 20-45 Hz** | **\|E - 1\| up to 3.59e-2 at 90-121 Hz; 1.12-1.18x the oracle** | **same** | **no** |
 | G-passive | yes | yes | yes |
 
