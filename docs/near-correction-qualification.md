@@ -1,9 +1,12 @@
 # Static near correction: qualification record (C4)
 
-Status: **stopped at the thin-walled horn (Q5) by the stop rule.** Q0 passes;
-Q5 misses the energy gate at 90-121 Hz, outside the accepted 20-45 Hz
-residual. Q1-Q4, Q6-Q8, G-routes, G-near, G-phasor and G-speed were not run
-on this branch, by that rule. This record is the evidence for the decision. The raw results and the
+Status: **stopped at the tubes (Q1) by the stop rule, on the analytic gate.**
+Q0, Q5 (under the owner's third amendment), Q4, Q8 and G-phasor pass. Q1
+passes every engine-parity, energy and no-regression gate, but misses its
+analytic radiation-resistance gate (2%) by up to 2.8% at ka = 0.25-0.3, as
+does the Metal-BEM oracle (up to 4.7%). Q2, Q3, Q6, Q7, G-routes, G-near and
+G-speed were not run on this branch, by that rule. This record is the
+evidence for the decision. The raw results and the
 harness are kept with the project's qualification records, outside this
 repository; the numbers here are copied from them.
 
@@ -25,13 +28,18 @@ kHz), so the large-panel correction does not run in them.
 
 ## Gates
 
-As frozen on 27 Nov, with the owner's amendments of 28 Nov:
+As frozen on 27 Nov, with the owner's amendments of 28 Nov (three rounds):
 
 - **Same-mesh energy rule.** At a frequency above the Re Zii floor where the
   fixed energy limit is missed, BEAT's energy error with the correction on
-  must be at most 1.1 times Metal-BEM's on the same mesh.
+  must be at most 1.1 times Metal-BEM's on the same mesh. Stage 0's oracle
+  records carry its far field, so the rule applies to Q4 as well.
+- **Thin-walled horn (Q5) only:** where both of those are missed outside
+  20-45 Hz, BEAT passes if its energy balance is within 1e-2 absolute of
+  Metal-BEM's on the same mesh.
 - **Thin-walled horn residual.** From 20 to 45 Hz the following are accepted:
-  - energy down to 0.957;
+  - energy down to 0.93, to two decimals (applied as 0.925 or more; the
+    owner named 0.928 at 33 Hz as covered);
   - Re Z up to 3.6e-2 above the floor;
   - Re Z up to 3.5e-4 of |Z| below the floor.
 
@@ -46,6 +54,9 @@ The fixed limits:
 | G-small | Re Zii within 2e-2 above the floor (2e-4 of \|Zii\| below it), Im Zii within 2e-2 |
 | G-energy | 1e-3 on Q0, 3e-2 on Q5, 1e-2 elsewhere |
 | G-noreg-off | correction off is bit-identical to the pin |
+| G-noreg-on | Q8 bit-identical to the pin; smooth meshes (F2B, SAWMOD) within 2e-3 |
+| G-analytic, Q1 | Re z_L / ((ka)^2/4) within 2% for ka <= 0.3; secondary: end correction against 0.660, 0.640, 0.630 (t/a = 0.05, 0.02, 0.01) within 3% |
+| G-phasor | exp(+iwt) result is the conjugate of exp(-iwt): CPU 1e-10, Metal 1e-5 |
 
 ## Q0: sphere, a = 50 mm, 1,080 faces whole (540 on the x half, 270 on the xy quarter)
 
@@ -116,12 +127,56 @@ What the table shows:
   energy error outside 32-37 Hz as the single value at 40 Hz, and so missed
   90-121 Hz.
 
+## Q5 under the third amendment
+
+Read against the third round, Q5 passes:
+
+- Outside the window, the four points that miss both 3e-2 and the 1.1x
+  ratio (89.8-121 Hz) are within 5.6e-3 of Metal-BEM's balance (bound 1e-2).
+- Inside the window, the lowest gated energy is 0.928 at 33.0 Hz (bound 0.93
+  to two decimals); Re Z holds its figures.
+
+## Q8, Q1 and Q4
+
+Ran at `0db6abe` (code as at `6f447ce`).
+
+| Case | Gate | CPU on | Metal on | Pass |
+|---|---|---|---|---|
+| Q8 (zero selection) | G-noreg-on: on bit-identical to the pin | yes | yes | yes |
+| Q8 | G-noreg-off, energy, passive | bit-identical; \|E-1\| 7.5e-5 | same | yes |
+| Q1 tubes, t/a = 0.05, 0.02, 0.01, whole and quarter | G-noreg-off | bit-identical | bit-identical | yes |
+| Q1 | G-self vs Metal-BEM | at most 1.1e-3 | 1.1e-3 | yes |
+| Q1 | G-small, G-energy (1e-2), passive | pass; \|E-1\| at most 4.5e-3 | 5.4e-3 | yes |
+| Q1, t/a = 0.01, quarter | G-phasor | 0 | 5.4e-6 | yes |
+| **Q1** | **G-analytic: Re z_L / ((ka)^2/4), ka <= 0.3** | **worst 2.2-2.8% off (at ka = 0.25-0.3)** | **2.2-2.7%** | **no** |
+| Q1 | secondary: end correction | 0.630-0.635, 0.616-0.622, 0.609-0.616 against 0.660, 0.640, 0.630 | same | no (2-5% low) |
+| Q4 F2B, SAWMOD | G-self, G-small, G-energy | at most 1.4e-3; pass; at most 2.7e-3 | same | yes |
+| Q4 F2B, SAWMOD | G-noreg-on (within 2e-3 of the pin) | 2.7e-7 | | yes |
+| Q4 EPAL N2L four | G-energy (amended) | 0.9856 at every frequency: fixed 1e-2 missed; 1.00x Metal-BEM's error, which is 0.9857 on the same mesh | same | yes |
+| Q4 | G-noreg-off, passive | bit-identical; yes | same | yes |
+
+### Q1's analytic miss
+
+- **It is not the correction's doing.** With the correction off, Re z_L
+  comes out negative (ratio -0.8 to -565): the uncorrected thin-walled tube is
+  unusable. With it on, the ratio is 0.97-1.01.
+- **Every engine misses, the oracle by more.** Metal-BEM's ratio is
+  0.953-0.987 (worst 3.2-4.7% off). BEAT on agrees with Metal-BEM's end
+  correction to 1e-3 at every thickness.
+- **The miss grows smoothly with ka** (about +1% at ka = 0.05 to -2.8% at
+  0.3), as a higher-order term would, and both references are leading-order or
+  quoted, not computed: (ka)^2/4 is the low-ka limit for a thin unflanged
+  pipe, and the plan marked the end-correction values "not verified".
+- **The gate is not widened here.** Whether to judge Q1 against a computed
+  reference (Levine-Schwinger with wall thickness) or against the oracle on
+  the same mesh is the owner's decision.
+
 ## Not run
 
 By the stop rule, none of the following ran on this branch:
 
-- Q1 (tubes), Q2, Q3, Q4 (real FEM exteriors), Q6, Q7 and Q8;
-- G-routes, G-near and G-phasor on real meshes;
+- Q2, Q3, Q6 and Q7 (coupled cases);
+- G-routes and G-near on real meshes;
 - G-speed.
 
 Their harness is ready.
