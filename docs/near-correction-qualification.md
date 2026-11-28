@@ -1,11 +1,12 @@
 # Static near correction: qualification record (C4)
 
-Status: **stopped at the cavity case (Q2) by the stop rule, on its analytic
-gate.** Q0, Q1 (under the owner's fourth amendment), Q3, Q4, Q5 (third
-amendment), Q7, Q8 and G-phasor pass. Q2's first three cavity modes fall
-outside the sampled band on every engine, with the correction on and off, so
-its 0.5% mode gate fails. Q6, G-routes, G-near and G-speed were not run on
-this branch, by that rule. This record is the
+Status: **stopped at the cavity case (Q2).** Q0, Q1 (owner's fourth
+amendment), Q3, Q4, Q5 (third amendment), Q7, Q8 and G-phasor pass. The owner's
+fifth amendment judges Q2 on the same mesh, with its mode offsets as
+information, provided no mode is more than 5% from analytic. No engine shows a
+cavity resonance within 5% of any of the three analytic modes, with the
+correction on or off, so that condition stops C4. Q6, G-routes, G-near and
+G-speed were not run on this branch. This record is the
 evidence for the decision. The raw results and the
 harness are kept with the project's qualification records, outside this
 repository; the numbers here are copied from them.
@@ -155,7 +156,7 @@ Ran at `0db6abe` (code as at `6f447ce`).
 | Q1 | G-self vs Metal-BEM | at most 1.1e-3 | 1.1e-3 | yes |
 | Q1 | G-small, G-energy (1e-2), passive | pass; \|E-1\| at most 4.5e-3 | 5.4e-3 | yes |
 | Q1, t/a = 0.01, quarter | G-phasor | 0 | 5.4e-6 | yes |
-| Q1 | G-analytic, fourth round: Re z_L vs Metal-BEM, ka <= 0.3, above the floor | at most 0.40% | at most 0.59% | yes |
+| Q1 | G-analytic, fourth round: Re z_L vs Metal-BEM, ka <= 0.3, above the floor | at most 0.48% | at most 0.59% | yes |
 | Q1 | information: vs Metal-BEM at every ka (0.05-0.1 are below the floor) | up to 5.1% | up to 4.9% | (info) |
 | Q1 | information: Re z_L / ((ka)^2/4) | worst 2.3-2.8% off (ka 0.25-0.3) | 2.2-2.7% | (info; failed the frozen gate) |
 | Q1 | information: end correction | 0.630-0.635, 0.616-0.622, 0.609-0.616 against the plan's 0.660, 0.640, 0.630 (Levine-Schwinger, zero thickness: 0.6133) | same | (info) |
@@ -187,8 +188,8 @@ on every engine, which was that mismatch, not a solver property.
 
 ## Coupled cases (Q2, Q3, Q7)
 
-Ran at `2ea03dc` (code as at `6f447ce`). Q6 and Q2's pin-Metal engine did not
-run: the job reached its time limit first, and the stop rule then held them.
+Q3 and Q7 ran at `2ea03dc`, Q2 (all six engines) at `eac6670`; code as at
+`6f447ce`.
 
 | Case | Gate | CPU on | Metal on | Pass |
 |---|---|---|---|---|
@@ -196,27 +197,36 @@ run: the job reached its time limit first, and the stop rule then held them.
 | Q7 | G-noreg-off; Metal vs CPU (on) | bit-identical; 1.1e-7 | | yes |
 | Q3 tube with FEM interior | G-analytic (Re and Im within 2e-2, floors) | Re at most 1.10e-2, Im 6.2e-3 | same | yes |
 | Q3 | G-energy; G-noreg-off | \|E-1\| 1.8e-3; bit-identical | 2.0e-3 | yes |
-| Q2 cavity | G-energy; G-noreg-off (CPU) | \|E-1\| 3.1e-3; bit-identical | 6.2e-3 | yes |
-| **Q2** | **G-analytic: first three modes within 0.5%** | **each fitted mode at the edge of its +-1.2% band (+1.2%, -1.2%, -1.2%)** | **same** | **no** |
+| Q2 cavity | G-noreg-off (CPU and Metal); on vs pin; Metal vs CPU (on) | bit-identical; 4.7e-10; 1.6e-7 | bit-identical; 0 | yes |
+| Q2 | G-energy (1e-2) | \|E-1\| 4.1e-3 | 7.8e-3 | yes |
+| **Q2** | **fifth round's condition: every mode within 5% of analytic** | **no resonance located within +-5% of any mode** | **same** | **no** |
 
-### Q2's analytic miss
+### Q2: no cavity resonance near the analytic modes
 
-- **It is not the correction's doing.** On Q2 the correction selects 98 band
-  pairs and moves the driver's velocity and current by 1.5e-10 against the
-  pin; every engine, on or off, fits the same modes.
-- **The harness cannot locate the modes.** It samples nine frequencies within
-  +-1.2% of each analytic mode, and every fit lands on a band edge, so the
-  computed resonances lie more than 1.2% from the analytic ones (up for the
-  first, down for the second and third), on every engine.
-- **The gate is not widened here.** Whether to widen the sampled band (a test
-  change made after seeing a result) or to judge Q2 another way is the
-  owner's decision.
+- **The search.** After the first run (nine points within +-1.2% of each mode,
+  where the response had no peak), the harness was changed: a +-5% scan at 1%
+  steps, then +-1% at 0.25% steps around each engine's own coarse maximum. A
+  mode counts as located only with an interior |p| peak at least 10% above
+  both band edges and a phase swing of at least 90 degrees. The 0.5% gate
+  was then made information only by the owner, provided no mode is more than
+  5% off.
+- **The result.** On every engine, correction on or off, no band holds a
+  resonance. At the loudest node, |p| across +-5% of the first mode rises
+  smoothly by 11% with 2 degrees of phase change; across the second and third
+  it has broad minima near -1% and -3% and rises to the band edges, with no
+  sharp peak. The refined bands sit at the coarse edges and stay flat.
+- **It is not the correction's doing.** On Q2 the correction moves the
+  driver's velocity and current by 4.7e-10 against the pin.
+- **What it means is open.** The response does not show the rigid-box modes
+  the gate assumes; whether the case (driver-loaded cavity, damping, the
+  analytic box dimensions) or the coupled solve is the cause is not settled
+  here. The owner's 5% condition stops C4.
 
 ## Not run
 
 By the stop rule, none of the following ran on this branch:
 
-- Q6 (the single-driver FEM model) and Q2's pin-Metal engine;
+- Q6 (the single-driver FEM model);
 - G-routes and G-near on real meshes;
 - G-speed.
 
