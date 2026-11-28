@@ -9,16 +9,17 @@ on this branch, by that rule. This record is the evidence for the decision.
 
 | Item | Value |
 |---|---|
-| Engine under test | this branch, rebased onto `0a8afd0` (large panels); Q0 and Q5 ran at `3a61cc6` |
+| Engine under test | this branch, rebased onto `0a8afd0` (large panels). Q0 and Q5 ran on the tree of `1f3b62a` plus the C3 test commits (commit `3a61cc6`, since replaced by the rebase below) |
 | Reference ("pin") | BEAT `0a8afd0`, correction off |
-| Oracle | Metal-BEM Burton-Miller, float32 (the 27-28 Nov oracle records, reused: same oracle, same meshes) |
+| Oracle | Metal-BEM: an independent float32 Burton-Miller solver (not published; its records are reused from the 27-28 Nov runs: same oracle, same meshes) |
 | Engines | BEAT CPU float64 and BEAT Metal float32, correction off and on (`static`, P(0.5, 0.3)) |
 | Meshes | fixed: no refinement and no mesh changes |
 
-Commits after `3a61cc6` change no number in these cases: a cache key and an
-error message in the large-panel reconcile, test helpers, and the Metal
-kernel inventory. Neither case reaches `k * h = 6`, so the large-panel
-correction does not run in them.
+What differs since then changes no number in these cases: a cache key (not
+reached without large panels) and an error message in the large-panel
+reconcile's review fixes, test helpers, docs, and the Metal kernel inventory
+(precompile only). Neither case reaches `k * h = 6` (Q0: about 0.8 at 4.9
+kHz), so the large-panel correction does not run in them.
 
 ## Gates
 
@@ -78,13 +79,15 @@ Results on this branch are bit-identical to the pre-rebase branch.
 | **G-energy outside 20-45 Hz** | **\|E - 1\| up to 3.59e-2 at 90-121 Hz; 1.12-1.18x the oracle** | **same** | **no** |
 | G-passive | yes | yes | yes |
 
-Note on the 20-45 Hz row:
+Note on the 20-45 Hz rows (an open question for the owner):
 
-- The accepted residual names an energy as low as 0.957, at 40 Hz.
-- Below 40 Hz the energy falls further, to 0.872 at 20 Hz. All of these
-  points lie inside the 20-45 Hz window.
-- This record treats them as within the residual, but they are lower than its
-  stated figure.
+- Re Z inside the window stays within the residual's bounds: 3.59e-2 above
+  the floor (bound 3.6e-2) and 3.47e-4 of |Z| below it (bound 3.5e-4).
+- From 20 to 30 Hz Re Zii is below the floor, so G-energy does not apply there.
+- Above the floor inside the window, the energy is 0.928 at 33.0 Hz and 0.943
+  at 36.5 Hz, below the residual's stated 0.957. The 27 Nov residual named
+  0.93 at 33-36 Hz; whether "down to 0.957" was meant to cover these points is
+  the owner's call. Read literally, they are a second miss.
 
 Without the correction, Q5's energy error reaches 5.5 (that is, 550%) and its Re Z
 error 1.8 (180%).
