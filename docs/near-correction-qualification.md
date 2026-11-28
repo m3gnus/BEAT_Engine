@@ -38,8 +38,8 @@ As frozen on 27 Nov, with the owner's amendments of 28 Nov (three rounds):
   20-45 Hz, BEAT passes if its energy balance is within 1e-2 absolute of
   Metal-BEM's on the same mesh.
 - **Thin-walled horn residual.** From 20 to 45 Hz the following are accepted:
-  - energy down to 0.93, to two decimals (applied as 0.925 or more; the
-    owner named 0.928 at 33 Hz as covered);
+  - energy down to 0.93, with the owner naming 0.928 at 33 Hz as covered
+    (applied as 0.928 or more, the narrowest reading of that answer);
   - Re Z up to 3.6e-2 above the floor;
   - Re Z up to 3.5e-4 of |Z| below the floor.
 
@@ -54,7 +54,7 @@ The fixed limits:
 | G-small | Re Zii within 2e-2 above the floor (2e-4 of \|Zii\| below it), Im Zii within 2e-2 |
 | G-energy | 1e-3 on Q0, 3e-2 on Q5, 1e-2 elsewhere |
 | G-noreg-off | correction off is bit-identical to the pin |
-| G-noreg-on | Q8 bit-identical to the pin; smooth meshes (F2B, SAWMOD) within 2e-3 |
+| G-noreg-on | Q8 bit-identical to the pin; the two smooth FEM exteriors within 2e-3 |
 | G-analytic, Q1 | Re z_L / ((ka)^2/4) within 2% for ka <= 0.3; secondary: end correction against 0.660, 0.640, 0.630 (t/a = 0.05, 0.02, 0.01) within 3% |
 | G-phasor | exp(+iwt) result is the conjugate of exp(-iwt): CPU 1e-10, Metal 1e-5 |
 
@@ -88,8 +88,8 @@ Results on this branch are bit-identical to the pre-rebase branch.
 | G-self vs Metal-BEM | 4.04e-3 | 4.01e-3 | yes |
 | G-small outside 20-45 Hz | Re Z at most 1.23e-2 | 1.23e-2 | yes |
 | G-small within 20-45 Hz | Re Z 3.6e-2 above the floor; 3.5e-4 below it | same | accepted residual |
-| G-energy within 20-45 Hz, above the floor | 0.928 at 33.0 Hz, 0.943 at 36.5 Hz, 0.957 at 40.3 Hz (20-30 Hz is below the floor, not gated) | same | open: below the stated 0.957 at 33-36 Hz, see note |
-| **G-energy outside 20-45 Hz** | **\|E - 1\| up to 3.59e-2 at 90-121 Hz; 1.12-1.18x the oracle** | **same** | **no** |
+| G-energy within 20-45 Hz, above the floor | 0.928 at 33.0 Hz, 0.943 at 36.5 Hz, 0.957 at 40.3 Hz (20-30 Hz is below the floor, not gated) | same | yes (third amendment; under the second round's 0.957 it was open, see note) |
+| G-energy outside 20-45 Hz | \|E - 1\| up to 3.59e-2 at 90-121 Hz; 1.12-1.18x the oracle; within 5.6e-3 of the oracle's balance | same | yes (third amendment; no under the second round) |
 | G-passive | yes | yes | yes |
 
 Note on the 20-45 Hz rows (an open question for the owner):
@@ -98,9 +98,8 @@ Note on the 20-45 Hz rows (an open question for the owner):
   the floor (bound 3.6e-2) and 3.47e-4 of |Z| below it (bound 3.5e-4).
 - From 20 to 30 Hz Re Zii is below the floor, so G-energy does not apply there.
 - Above the floor inside the window, the energy is 0.928 at 33.0 Hz and 0.943
-  at 36.5 Hz, below the residual's stated 0.957. The 27 Nov residual named
-  0.93 at 33-36 Hz; whether "down to 0.957" was meant to cover these points is
-  the owner's call. Read literally, they are a second miss.
+  at 36.5 Hz. Under the second round's 0.957 these were open; the owner's
+  third round (energy down to 0.93, 0.928 named as covered) accepts them.
 
 Without the correction, Q5's energy error reaches 5.5 (that is, 550%) and its Re Z
 error 1.8 (180%).
@@ -133,8 +132,8 @@ Read against the third round, Q5 passes:
 
 - Outside the window, the four points that miss both 3e-2 and the 1.1x
   ratio (89.8-121 Hz) are within 5.6e-3 of Metal-BEM's balance (bound 1e-2).
-- Inside the window, the lowest gated energy is 0.928 at 33.0 Hz (bound 0.93
-  to two decimals); Re Z holds its figures.
+- Inside the window, the lowest gated energy is 0.928 at 33.0 Hz (bound 0.93,
+  0.928 named as covered); Re Z holds its figures.
 
 ## Q8, Q1 and Q4
 
@@ -143,17 +142,22 @@ Ran at `0db6abe` (code as at `6f447ce`).
 | Case | Gate | CPU on | Metal on | Pass |
 |---|---|---|---|---|
 | Q8 (zero selection) | G-noreg-on: on bit-identical to the pin | yes | yes | yes |
-| Q8 | G-noreg-off, energy, passive | bit-identical; \|E-1\| 7.5e-5 | same | yes |
+| Q8 | G-noreg-off, energy, passive | bit-identical; \|E-1\| 7.3e-5 | 7.5e-5 | yes |
 | Q1 tubes, t/a = 0.05, 0.02, 0.01, whole and quarter | G-noreg-off | bit-identical | bit-identical | yes |
 | Q1 | G-self vs Metal-BEM | at most 1.1e-3 | 1.1e-3 | yes |
 | Q1 | G-small, G-energy (1e-2), passive | pass; \|E-1\| at most 4.5e-3 | 5.4e-3 | yes |
 | Q1, t/a = 0.01, quarter | G-phasor | 0 | 5.4e-6 | yes |
-| **Q1** | **G-analytic: Re z_L / ((ka)^2/4), ka <= 0.3** | **worst 2.2-2.8% off (at ka = 0.25-0.3)** | **2.2-2.7%** | **no** |
+| **Q1** | **G-analytic: Re z_L / ((ka)^2/4), ka <= 0.3** | **worst 2.3-2.8% off (at ka = 0.25-0.3)** | **2.2-2.7%** | **no** |
 | Q1 | secondary: end correction | 0.630-0.635, 0.616-0.622, 0.609-0.616 against 0.660, 0.640, 0.630 | same | no (2-5% low) |
-| Q4 F2B, SAWMOD | G-self, G-small, G-energy | at most 1.4e-3; pass; at most 2.7e-3 | same | yes |
-| Q4 F2B, SAWMOD | G-noreg-on (within 2e-3 of the pin) | 2.7e-7 | | yes |
-| Q4 EPAL N2L four | G-energy (amended) | 0.9856 at every frequency: fixed 1e-2 missed; 1.00x Metal-BEM's error, which is 0.9857 on the same mesh | same | yes |
+| Q4, two smooth FEM exteriors | G-self, G-small, G-energy | at most 1.4e-3; pass; at most 2.7e-3 | same | yes |
+| Q4, the same two | G-noreg-on (within 2e-3 of the pin) | 2.7e-7 | | yes |
+| Q4, four-driver FEM exterior | G-energy (amended) | 0.9856-0.9861 at every frequency, on and off: fixed 1e-2 missed; at most 1.00x Metal-BEM's error (0.9833-0.9861 on the same mesh) | same | yes |
 | Q4 | G-noreg-off, passive | bit-identical; yes | same | yes |
+
+The four-driver exterior's energy is flat (0.986 from 20 to 627 Hz, with the
+correction on or off and on the oracle alike). A deficit that constant points
+to the energy measurement on that model, not to a solver; the same-mesh rule
+passes it, but there the energy gate says little.
 
 ### Q1's analytic miss
 
@@ -163,8 +167,9 @@ Ran at `0db6abe` (code as at `6f447ce`).
 - **Every engine misses, the oracle by more.** Metal-BEM's ratio is
   0.953-0.987 (worst 3.2-4.7% off). BEAT on agrees with Metal-BEM's end
   correction to 1e-3 at every thickness.
-- **The miss grows smoothly with ka** (about +1% at ka = 0.05 to -2.8% at
-  0.3), as a higher-order term would, and both references are leading-order or
+- **The miss grows smoothly with ka** from ka = 0.1 (about -0.5%) to -2.8%
+  at 0.3, as a higher-order term would (below ka = 0.1, Re Z is about 1e-3 of
+  \|Z\| and CPU and Metal differ by up to 1.3%), and both references are leading-order or
   quoted, not computed: (ka)^2/4 is the low-ka limit for a thin unflanged
   pipe, and the plan marked the end-correction values "not verified".
 - **The gate is not widened here.** Whether to judge Q1 against a computed
