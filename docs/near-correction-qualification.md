@@ -32,8 +32,8 @@ As frozen on 27 Nov, with the owner's amendments of 28 Nov (three rounds):
 
 - **Same-mesh energy rule.** At a frequency above the Re Zii floor where the
   fixed energy limit is missed, BEAT's energy error with the correction on
-  must be at most 1.1 times Metal-BEM's on the same mesh. Stage 0's oracle
-  records carry its far field, so the rule applies to Q4 as well.
+  must be at most 1.1 times Metal-BEM's on the same mesh. (No Q4 case needs
+  it.)
 - **Thin-walled horn (Q5) only:** where both of those are missed outside
   20-45 Hz, BEAT passes if its energy balance is within 1e-2 absolute of
   Metal-BEM's on the same mesh.
@@ -128,7 +128,8 @@ What the table shows:
 
 ## Q5 under the third amendment
 
-Read against the third round, Q5 passes:
+The third round was decided after Q5's result was known, and it changes Q5's
+verdict from fail to pass. Read against it, Q5 passes:
 
 - Outside the window, the four points that miss both 3e-2 and the 1.1x
   ratio (89.8-121 Hz) are within 5.6e-3 of Metal-BEM's balance (bound 1e-2).
@@ -151,13 +152,12 @@ Ran at `0db6abe` (code as at `6f447ce`).
 | Q1 | secondary: end correction | 0.630-0.635, 0.616-0.622, 0.609-0.616 against 0.660, 0.640, 0.630 | same | no (2-5% low) |
 | Q4, two smooth FEM exteriors | G-self, G-small, G-energy | at most 1.4e-3; pass; at most 2.7e-3 | same | yes |
 | Q4, the same two | G-noreg-on (within 2e-3 of the pin) | 2.7e-7 | | yes |
-| Q4, four-driver FEM exterior | G-energy (amended) | 0.9856-0.9861 at every frequency, on and off: fixed 1e-2 missed; at most 1.00x Metal-BEM's error (0.9833-0.9861 on the same mesh) | same | yes |
+| Q4, four-driver FEM exterior | G-energy (fixed 1e-2) | 0.9999-1.0004 (Metal-BEM 0.9976-1.0004) | same | yes |
 | Q4 | G-noreg-off, passive | bit-identical; yes | same | yes |
 
-The four-driver exterior's energy is flat (0.986 from 20 to 627 Hz, with the
-correction on or off and on the oracle alike). A deficit that constant points
-to the energy measurement on that model, not to a solver; the same-mesh rule
-passes it, but there the energy gate says little.
+This model carries its own medium (rho 1.18, c 345); its energies are computed
+with it. A first report used the default air and showed a flat 1.4% deficit
+on every engine, which was that mismatch, not a solver property.
 
 ### Q1's analytic miss
 
