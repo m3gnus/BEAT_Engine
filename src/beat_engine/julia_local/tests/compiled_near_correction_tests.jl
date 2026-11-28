@@ -102,6 +102,10 @@ end
     # k h = 8 on the large faces: the panel rules correct every pair outside P, and P stays
     # the near correction's (near_correction_routes_tests.jl checks the operators).
     large = Dict("frequencies_hz" => [8 / 0.05 * 343 / 2pi])
+    mesh, k = large_panel_pairs_mesh(), 8 / 0.05
+    panels = BeatEngineCore.large_panel_plan(BeatEngineCore.LargePanelRules(mesh, 4), k)
+    plan = BeatEngineCore.build_near_correction_static_plan(mesh, :off; k_max=k)
+    @test any(pair -> BeatEngineCore._large_panel_pair_is_large(panels, pair), plan.moments.selection.pairs)
     request(; kwargs...) = merge(near_request(; mesh=:pairs, kwargs...), large)
     direct = captured_result(request())
     operators = captured_result(request(assembly="operator_matrices"))
@@ -122,6 +126,12 @@ end
         request["solver_options"]["bem_backend"] = backend
         @test occursin("BEAT CPU and BEAT Metal only", message(() -> solve_request(request)))
     end
+    # Beyond the moment cache's real band (k * reach > 12 on the slab's band pairs): refused, naming the remedies.
+    beyond = near_request()
+    beyond["frequencies_hz"] = [8000.0]
+    text = message(() -> solve_request(beyond))
+    @test occursin("k * reach", text) && occursin("near_correction_separation", text) &&
+        occursin("near_correction_enabled = false", text)
     tensor = near_request()
     tensor["solver_options"]["near_correction_scheme"] = "tensor"
     @test occursin("near_correction_scheme", message(() -> solve_request(tensor)))

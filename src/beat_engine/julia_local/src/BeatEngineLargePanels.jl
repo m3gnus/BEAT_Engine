@@ -65,8 +65,10 @@ struct LargePanelRules{T<:AbstractFloat}
     singular_order::Int
     panel_rules::Dict{Int,TriangleRule{T}}
     # Keyed by order, element set and the static near-correction plan the cache leaves out (0: none).
-    singular_caches::Dict{Tuple{Int,Vector{Int},UInt},SingularCorrectionCache{T}}
-    image_singular_caches::Dict{Tuple{Int,SVector{3,Int},Vector{Int},UInt},BeatCpuImageSingularCache{T}}
+    singular_caches::Dict{Tuple{Int,Vector{Int},Int},SingularCorrectionCache{T}}
+    image_singular_caches::Dict{Tuple{Int,SVector{3,Int},Vector{Int},Int},BeatCpuImageSingularCache{T}}
+    # Each plan seen gets a serial number; the rules hold the plan, so a number is never reused.
+    near_keys::IdDict{Any,Int}
     lock::ReentrantLock
 end
 
@@ -78,8 +80,8 @@ function LargePanelRules(mesh::BoundaryMesh{T}, singular_order::Int=4) where {T<
     ]
     return LargePanelRules{T}(
         mesh.face_vertices, max_edges, singular_order,
-        Dict{Int,TriangleRule{T}}(), Dict{Tuple{Int,Vector{Int},UInt},SingularCorrectionCache{T}}(),
-        Dict{Tuple{Int,SVector{3,Int},Vector{Int},UInt},BeatCpuImageSingularCache{T}}(), ReentrantLock(),
+        Dict{Int,TriangleRule{T}}(), Dict{Tuple{Int,Vector{Int},Int},SingularCorrectionCache{T}}(),
+        Dict{Tuple{Int,SVector{3,Int},Vector{Int},Int},BeatCpuImageSingularCache{T}}(), IdDict{Any,Int}(), ReentrantLock(),
     )
 end
 
@@ -348,14 +350,15 @@ function _large_panel_pairs(plan, pairs_by_test, order; negate::Bool=false)
     ]
 end
 
-_large_panel_near_key(::Nothing) = UInt(0)
-_large_panel_near_key(near_static) = objectid(near_static)
+# Called with the rules' lock held.
+_large_panel_near_key(rules, ::Nothing) = 0
+_large_panel_near_key(rules, near_static) = get!(rules.near_keys, near_static, length(rules.near_keys) + 1)
 
 # Without the static near correction's pairs, like the assembly's own caches.
 function _large_panel_singular_cache(mesh, plan::LargePanelPlan, order::Int, indices, near_static=nothing)
     rules = plan.rules
     return lock(rules.lock) do
-        get!(rules.singular_caches, (order, collect(Int, indices), _large_panel_near_key(near_static))) do
+        get!(rules.singular_caches, (order, collect(Int, indices), _large_panel_near_key(rules, near_static))) do
             near_correction_static_filter_singular_cache(build_singular_correction_cache(mesh, order, indices), near_static)
         end
     end
@@ -367,7 +370,7 @@ function _large_panel_image_singular_cache(
 )
     rules = plan.rules
     return lock(rules.lock) do
-        get!(rules.image_singular_caches, (order, transform.signs, collect(Int, indices), _large_panel_near_key(near_static))) do
+        get!(rules.image_singular_caches, (order, transform.signs, collect(Int, indices), _large_panel_near_key(rules, near_static))) do
             _beat_cpu_image_singular_cache(mesh, order, indices, transform;
                 near_static=near_static, transform_index=transform_index)
         end

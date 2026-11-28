@@ -253,19 +253,24 @@ neither turns the other off:
   P and keeps its per-panel source rules.
 
 So a pair of P with a large panel is integrated by its moments, and a large
-pair outside P by the panel rules; the diagnostics report both
-(`large_panel_correction` `applied` beside `near_correction`). The real band
-bounds what that covers: a pair of P can only hold a panel above the limit if
-it reaches less than about 2 face sizes (`12 / 6`), so in practice those are
-close facing panels, folds and image folds; on a uniform mesh P's band pairs
-reach about 2.5 face sizes and the moment cache refuses the request (naming
-the remedy: a lower highest frequency, a finer mesh, or the correction off)
-before any of its panels passes the limit. Tested in
+pair outside P by the panel rules; exterior results report both
+(`large_panel_correction` `applied` beside `near_correction`; the BEM half of
+a coupled solve reports `unsupported_backend`, as without the static
+correction). The real band bounds what that covers: a pair of P can only hold
+a panel above the limit if it reaches less than about 2 face sizes (`12 / 6`),
+so in practice those are tier 1 pairs such as close facing panels, folds and
+image folds. Where P holds band pairs of uniform faces, they reach about 2.5
+face sizes and the moment cache refuses the request before those faces pass
+the limit, naming the remedies: a lower highest frequency, smaller
+`near_correction_separation` and `near_correction_singular_closeness`, a finer
+mesh, or `near_correction_enabled = false`. Tested in
 `near_correction_routes_tests.jl` (every CPU route and symmetry against a
-pair-by-pair reference, with a check that counting P twice fails it),
-`metal_near_correction_routes_tests.jl` (Metal against the CPU) and
-`compiled_near_correction_tests.jl` (both through the driver). The tensor
-near-pair correction of source requests still refuses a large-panel plan.
+pair-by-pair reference, with checks that counting P twice or leaving the panel
+rules out fails it), `metal_near_correction_routes_tests.jl` (Metal against
+the CPU, with the same double-count check) and `compiled_near_correction_tests.jl`
+(both through the driver, and the band refusal). The assemblies refuse a
+large-panel plan beside the tensor near-pair correction; source requests with
+it report `near_correction` and warn.
 
 **Requests.** `solver_options.near_correction_enabled` (default false),
 `near_correction_scheme` (`"static"`, the only scheme compiled solves run),

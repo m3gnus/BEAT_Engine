@@ -172,9 +172,9 @@ end
         near_only = route_operators(:scalar, mesh, p1, dp0, k, rule, mode, filtered; plan=plan)
         reference = reference_operators(mesh, p1, dp0, k, rule, mode, plan, panels_only; large_panels=panels)
         # The test can tell: the panel rules move P's pairs, so counting them in both
-        # corrections, or leaving the panel rules out, misses the reference.
+        # corrections (about 160% here), or leaving the panel rules out, misses the reference.
         doubled = map((n, l, o) -> n .+ (l .- o), operator_tuple(near_only), operator_tuple(panels_only), operator_tuple(none))
-        @test relative(doubled[4], reference.hypersingular) > 1e-6
+        @test relative(doubled[4], reference.hypersingular) > 0.1
         @test relative(near_only.hypersingular, reference.hypersingular) > 1e-3
         for route in (:scalar, :simd)
             both = route_operators(route, mesh, p1, dp0, k, rule, mode, filtered; plan=plan, large_panels=panels)

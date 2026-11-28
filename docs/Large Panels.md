@@ -82,7 +82,7 @@ Every exterior, coupled and Deploy result reports, per frequency:
 
 | Field | Meaning |
 |---|---|
-| `large_panel_correction` | `applied`; `not_needed` (no panel above the limit); `disabled` (limit set to `0`); `unsupported_backend` (CUDA, ROCm, the BEM half of a coupled solve); `near_correction` (tensor near corrections are on, which includes every Deploy solve; the static near correction reports `applied`) |
+| `large_panel_correction` | `applied`; `not_needed` (no panel above the limit); `disabled` (limit set to `0`); `unsupported_backend` (CUDA, ROCm, the BEM half of a coupled solve); `near_correction` (tensor near corrections are on, which includes every Deploy solve; an exterior solve with the static near correction reports `applied`) |
 | `large_panel_count` | panels above the limit, corrected or not |
 | `large_panel_max_order` | the largest rule order used, `0` when the correction did not run |
 | `large_panel_max_kh` | the mesh's largest `k * h` at this frequency |

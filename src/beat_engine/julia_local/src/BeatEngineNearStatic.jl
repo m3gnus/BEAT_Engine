@@ -878,8 +878,9 @@ function build_near_correction_static_moments(
     largest = count == 0 ? 0.0 : Float64(k_max) * maximum(reach)
     largest <= NEAR_STATIC_REAL_BAND_LIMIT || error(
         "The near-field moment cache covers k * reach <= $(NEAR_STATIC_REAL_BAND_LIMIT), but the highest frequency " *
-        "and the largest selected pair give $(round(largest; digits=2)). Lower the highest frequency or refine the " *
-        "mesh, or turn the static near correction off.",
+        "and the largest selected pair give $(round(largest; digits=2)). Lower the highest frequency, lower " *
+        "near_correction_separation and near_correction_singular_closeness (shorter selected pairs), refine the " *
+        "mesh, or turn the static near correction off (near_correction_enabled = false).",
     )
     terms = [near_correction_static_term_count(Float64(k_max) * r) for r in reach]
     offsets = zeros(Int, count)

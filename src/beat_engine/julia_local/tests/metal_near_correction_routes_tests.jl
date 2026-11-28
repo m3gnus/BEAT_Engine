@@ -112,6 +112,14 @@ end
                 singular_order=4, singular_cache=singular, cpu_cache=cpu_cache, symmetry_mode=mode, large_panels=panels)
             near_only = assemble_regular_galerkin_operators(mesh, p1, dp0, k, rule; backend=:cpu, skip_singular=false,
                 singular_order=4, singular_cache=singular, cpu_cache=cpu_cache, symmetry_mode=mode)
+            unfiltered = build_singular_correction_cache(mesh, 4)
+            none = assemble_regular_galerkin_operators(mesh, p1, dp0, k, rule; backend=:cpu, skip_singular=false,
+                singular_order=4, singular_cache=unfiltered, symmetry_mode=mode)
+            panels_only = assemble_regular_galerkin_operators(mesh, p1, dp0, k, rule; backend=:cpu, skip_singular=false,
+                singular_order=4, singular_cache=unfiltered, symmetry_mode=mode, large_panels=panels)
+            # Counting P in both corrections would miss far beyond the Metal tolerance (the fused
+            # route's large-panel kernel holds this exclusion on Metal; the host holds it elsewhere).
+            @test relative(near_only.hypersingular .+ (panels_only.hypersingular .- none.hypersingular), cpu.hypersingular) > 0.1
             lhs, rhs_operator = B.burton_miller_neumann_matrices(cpu, identity[1], identity[2], k)
             metal = metal_routes(mesh, p1, dp0, k, rule, mode, plan, singular, identity, q; large_panels=panels)
             # The panel rules are far above Float32 round-off here.

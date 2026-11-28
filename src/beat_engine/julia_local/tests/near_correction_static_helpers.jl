@@ -32,9 +32,9 @@ end
 
 """Short-reach pairs of P on panels above the large-panel limit at k = 8 / h.
 
-A pair of P can only hold a large panel when it reaches less than about 1.5 h,
-because the moment cache refuses k * reach > 12; on a uniform mesh P's band pairs
-reach further and refuse first. So this mesh holds the short-reach kinds apart
+A pair of P can only hold a large panel when it reaches less than about 2 h,
+because the moment cache refuses k * reach > 12 (12 / 6); on a uniform mesh P's
+band pairs reach about 2.5 h and refuse first. So this mesh holds the short-reach kinds apart
 (0.1 to 0.6 m between groups, s >= 2 across groups): two large faces facing
 across 0.05 h (tier 1, separated), a large fin of two faces sharing an edge and
 open 8 degrees (tier 1, edge contact), the same facing pair at 0.3 h (below the
