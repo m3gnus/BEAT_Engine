@@ -1,11 +1,11 @@
 # Static near correction: qualification record (C4)
 
-Status: **stopped at the tubes (Q1) by the stop rule, on the analytic gate.**
-Q0, Q5 (under the owner's third amendment), Q4, Q8 and G-phasor pass. Q1
-passes every engine-parity, energy and no-regression gate, but misses its
-analytic radiation-resistance gate (2%) by up to 2.8% at ka = 0.25-0.3, as
-does the Metal-BEM oracle (up to 4.7%). Q2, Q3, Q6, Q7, G-routes, G-near and
-G-speed were not run on this branch, by that rule. This record is the
+Status: **stopped at the cavity case (Q2) by the stop rule, on its analytic
+gate.** Q0, Q1 (under the owner's fourth amendment), Q3, Q4, Q5 (third
+amendment), Q7, Q8 and G-phasor pass. Q2's first three cavity modes fall
+outside the sampled band on every engine, with the correction on and off, so
+its 0.5% mode gate fails. Q6, G-routes, G-near and G-speed were not run on
+this branch, by that rule. This record is the
 evidence for the decision. The raw results and the
 harness are kept with the project's qualification records, outside this
 repository; the numbers here are copied from them.
@@ -34,6 +34,11 @@ As frozen on 27 Nov, with the owner's amendments of 28 Nov (three rounds):
   fixed energy limit is missed, BEAT's energy error with the correction on
   must be at most 1.1 times Metal-BEM's on the same mesh. (No Q4 case needs
   it.)
+- **Tubes (Q1), fourth round, decided after Q1's result and changing its
+  verdict:** the analytic gate is judged against Metal-BEM on the same mesh,
+  Re z_L within 2% for ka <= 0.3 above the Re Zii floor (below it, G-small's
+  2e-4 of |Zii| applies, as for every Re Z gate). (ka)^2/4 and the end
+  corrections remain as information.
 - **Thin-walled horn (Q5) only:** where both of those are missed outside
   20-45 Hz, BEAT passes if its energy balance is within 1e-2 absolute of
   Metal-BEM's on the same mesh.
@@ -55,7 +60,9 @@ The fixed limits:
 | G-energy | 1e-3 on Q0, 3e-2 on Q5, 1e-2 elsewhere |
 | G-noreg-off | correction off is bit-identical to the pin |
 | G-noreg-on | Q8 bit-identical to the pin; the two smooth FEM exteriors within 2e-3 |
-| G-analytic, Q1 | Re z_L / ((ka)^2/4) within 2% for ka <= 0.3; secondary: end correction against 0.660, 0.640, 0.630 (t/a = 0.05, 0.02, 0.01) within 3% |
+| G-analytic, Q1 | as frozen: Re z_L / ((ka)^2/4) within 2% for ka <= 0.3, secondary end correction against 0.660, 0.640, 0.630 within 3%; replaced by the fourth round above |
+| G-analytic, Q2 | first three cavity modes within 0.5% |
+| G-analytic, Q3 | Re Z and Im Z within 2e-2 of the tube's, with the G-small floors |
 | G-phasor | exp(+iwt) result is the conjugate of exp(-iwt): CPU 1e-10, Metal 1e-5 |
 
 ## Q0: sphere, a = 50 mm, 1,080 faces whole (540 on the x half, 270 on the xy quarter)
@@ -148,8 +155,10 @@ Ran at `0db6abe` (code as at `6f447ce`).
 | Q1 | G-self vs Metal-BEM | at most 1.1e-3 | 1.1e-3 | yes |
 | Q1 | G-small, G-energy (1e-2), passive | pass; \|E-1\| at most 4.5e-3 | 5.4e-3 | yes |
 | Q1, t/a = 0.01, quarter | G-phasor | 0 | 5.4e-6 | yes |
-| **Q1** | **G-analytic: Re z_L / ((ka)^2/4), ka <= 0.3** | **worst 2.3-2.8% off (at ka = 0.25-0.3)** | **2.2-2.7%** | **no** |
-| Q1 | secondary: end correction | 0.630-0.635, 0.616-0.622, 0.609-0.616 against 0.660, 0.640, 0.630 | same | no (2-5% low) |
+| Q1 | G-analytic, fourth round: Re z_L vs Metal-BEM, ka <= 0.3, above the floor | at most 0.40% | at most 0.59% | yes |
+| Q1 | information: vs Metal-BEM at every ka (0.05-0.1 are below the floor) | up to 5.1% | up to 4.9% | (info) |
+| Q1 | information: Re z_L / ((ka)^2/4) | worst 2.3-2.8% off (ka 0.25-0.3) | 2.2-2.7% | (info; failed the frozen gate) |
+| Q1 | information: end correction | 0.630-0.635, 0.616-0.622, 0.609-0.616 against the plan's 0.660, 0.640, 0.630 (Levine-Schwinger, zero thickness: 0.6133) | same | (info) |
 | Q4, two smooth FEM exteriors | G-self, G-small, G-energy | at most 1.4e-3; pass; at most 2.7e-3 | same | yes |
 | Q4, the same two | G-noreg-on (within 2e-3 of the pin) | 2.7e-7 | | yes |
 | Q4, four-driver FEM exterior | G-energy (fixed 1e-2) | 0.9999-1.0004 (Metal-BEM 0.9976-1.0004) | same | yes |
@@ -172,15 +181,42 @@ on every engine, which was that mismatch, not a solver property.
   \|Z\| and CPU and Metal differ by up to 1.3%), and both references are leading-order or
   quoted, not computed: (ka)^2/4 is the low-ka limit for a thin unflanged
   pipe, and the plan marked the end-correction values "not verified".
-- **The gate is not widened here.** Whether to judge Q1 against a computed
+- **Superseded by the fourth round.** Before it, whether to judge Q1 against a computed
   reference (Levine-Schwinger with wall thickness) or against the oracle on
   the same mesh is the owner's decision.
+
+## Coupled cases (Q2, Q3, Q7)
+
+Ran at `2ea03dc` (code as at `6f447ce`). Q6 and Q2's pin-Metal engine did not
+run: the job reached its time limit first, and the stop rule then held them.
+
+| Case | Gate | CPU on | Metal on | Pass |
+|---|---|---|---|---|
+| Q7 thin baffle and FEM chamber, whole and x half | G-energy (1e-2) | \|E-1\| at most 2.9e-3 (off: up to 0.60) | 2.5e-3 | yes |
+| Q7 | G-noreg-off; Metal vs CPU (on) | bit-identical; 1.1e-7 | | yes |
+| Q3 tube with FEM interior | G-analytic (Re and Im within 2e-2, floors) | Re at most 1.10e-2, Im 6.2e-3 | same | yes |
+| Q3 | G-energy; G-noreg-off | \|E-1\| 1.8e-3; bit-identical | 2.0e-3 | yes |
+| Q2 cavity | G-energy; G-noreg-off (CPU) | \|E-1\| 3.1e-3; bit-identical | 6.2e-3 | yes |
+| **Q2** | **G-analytic: first three modes within 0.5%** | **each fitted mode at the edge of its +-1.2% band (+1.2%, -1.2%, -1.2%)** | **same** | **no** |
+
+### Q2's analytic miss
+
+- **It is not the correction's doing.** On Q2 the correction selects 98 band
+  pairs and moves the driver's velocity and current by 1.5e-10 against the
+  pin; every engine, on or off, fits the same modes.
+- **The harness cannot locate the modes.** It samples nine frequencies within
+  +-1.2% of each analytic mode, and every fit lands on a band edge, so the
+  computed resonances lie more than 1.2% from the analytic ones (up for the
+  first, down for the second and third), on every engine.
+- **The gate is not widened here.** Whether to widen the sampled band (a test
+  change made after seeing a result) or to judge Q2 another way is the
+  owner's decision.
 
 ## Not run
 
 By the stop rule, none of the following ran on this branch:
 
-- Q2, Q3, Q6 and Q7 (coupled cases);
+- Q6 (the single-driver FEM model) and Q2's pin-Metal engine;
 - G-routes and G-near on real meshes;
 - G-speed.
 
