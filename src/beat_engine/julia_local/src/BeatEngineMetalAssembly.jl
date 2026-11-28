@@ -235,7 +235,8 @@ function _assemble_regular_galerkin_operators_metal_native(
                 _beat_cpu_apply_large_panels!(
                     NamedTuple{operator_keys}(host), mesh, large_panels, elements, quadrature,
                     singular_cache === nothing ? build_singular_correction_cache(mesh, singular_order, indices) : singular_cache,
-                    indices, groups, Threads.nthreads() > 1, native_cache.image_transforms, k,
+                    indices, groups, Threads.nthreads() > 1, native_cache.image_transforms, k;
+                    near_static=near_static,
                 )
             end
         end

@@ -470,7 +470,7 @@ function assemble_burton_miller_neumann_system_cpu(
             lhs, rhs, q_complex, mesh, large_panels, elements, regular_quadrature,
             singular_cache === nothing ? build_singular_correction_cache(mesh, singular_order, indices) : singular_cache,
             indices, color_groups, threaded_enabled, image_transforms, k, coupling,
-            singular_kernel === :simd ? _beat_cpu_duffy_rule_soas : identity,
+            singular_kernel === :simd ? _beat_cpu_duffy_rule_soas : identity; near_static=near_static,
         )
         timing !== nothing && (timing["fused_large_panel_cpu"] = panel_elapsed)
     end

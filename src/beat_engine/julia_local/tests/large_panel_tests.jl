@@ -90,10 +90,10 @@ end
             scratch = [_LP.BeatCpuRegularScratch{Float64}(_LP._BEAT_CPU_REGULAR_BLOCK_SIZE) for _ in 1:chunk_count]
             _LP._beat_cpu_panel_regular_pass!(
                 elements, passes, plan, indices, image_transforms, groups, threaded, scratch,
-            ) do test_data, test_quad, trial_elements, soa, work, skip_adjacent
+            ) do test_data, test_quad, trial_elements, soa, work, skip_adjacent, excluded
                 _LP._beat_cpu_bm_regular_test_simd!(
                     lhs, rhs, q, test_data, test_quad, trial_elements, soa, k,
-                    _LP.burton_miller_coupling(k), work, skip_adjacent,
+                    _LP.burton_miller_coupling(k), work, skip_adjacent, excluded,
                 )
             end
             return lhs, rhs

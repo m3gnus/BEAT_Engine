@@ -64,10 +64,17 @@ field evaluation of pressure. These stay on the fixed rules:
   they are ported. The correction's Metal kernel is the model to follow.
 - The BEM half of coupled FEM-BEM solves, which assembles through its own cache.
 - Deploy solves: `deploy_solver.jl` does not receive a large-panel plan.
-- Source requests with `near_correction_enabled`: a near correction replaces the
-  regular rule pair by pair, and a second correction on top would count those
-  pairs twice.
+- Source requests with `near_correction_enabled` (the tensor near-pair
+  correction): it replaces the regular rule pair by pair, and a second
+  correction on top would count those pairs twice. The assemblies refuse a
+  plan beside it.
 - Pressure gradients from retained fields.
+
+The static near correction (`near_correction_scheme` `static`) runs beside this
+one. Its pairs P are its own, rebuilt from moments that are exact in `k`, so the
+correction here leaves them out, in the regular, touching and image passes on
+CPU and Metal, and corrects every other pair as it would without it; see
+"Large panels" in `docs/near-correction-static.md`.
 
 ## Diagnostics
 
@@ -75,7 +82,7 @@ Every exterior, coupled and Deploy result reports, per frequency:
 
 | Field | Meaning |
 |---|---|
-| `large_panel_correction` | `applied`; `not_needed` (no panel above the limit); `disabled` (limit set to `0`); `unsupported_backend` (CUDA, ROCm, the BEM half of a coupled solve); `near_correction` (near corrections are on, which includes every Deploy solve) |
+| `large_panel_correction` | `applied`; `not_needed` (no panel above the limit); `disabled` (limit set to `0`); `unsupported_backend` (CUDA, ROCm, the BEM half of a coupled solve); `near_correction` (tensor near corrections are on, which includes every Deploy solve; the static near correction reports `applied`) |
 | `large_panel_count` | panels above the limit, corrected or not |
 | `large_panel_max_order` | the largest rule order used, `0` when the correction did not run |
 | `large_panel_max_kh` | the mesh's largest `k * h` at this frequency |

@@ -787,12 +787,12 @@ function assemble_burton_miller_neumann_system_metal(
             panel_elapsed = @elapsed _metal_host_edit!(
                 (lhs, rhs), mesh, p1_space, dp0_space, rule, indices,
             ) do host, elements, quadrature, groups
-                # The pair kernels already moved the regular pairs to their fine rules.
+                # The pair kernels already moved the regular pairs outside P to their fine rules.
                 _beat_cpu_bm_apply_large_panel_singular!(
                     host[1], host[2], q_complex, mesh, large_panels,
                     BeatCpuPanelPasses(mesh, large_panels, elements, quadrature, device_cache.image_transforms),
                     correction_cache, indices, groups, Threads.nthreads() > 1, device_cache.image_transforms, k,
-                    burton_miller_coupling(k), _beat_cpu_duffy_rule_soas,
+                    burton_miller_coupling(k), _beat_cpu_duffy_rule_soas; near_static=near_static,
                 )
             end
             timing !== nothing && (timing["metal_fused_large_panels"] = panel_elapsed)

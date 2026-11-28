@@ -31,7 +31,8 @@ case_mesh(mode) = mode == :off ? slab_mesh() :
     slab_mesh(n=3, origin=V3(0.05, 0.002, 0.05))
 
 """Assemble the four operators on a route: `:scalar`, `:simd` or `:condensed`."""
-function route_operators(route, mesh, p1, dp0, k, rule, mode, singular_cache; plan=nothing, singular_order=4)
+function route_operators(route, mesh, p1, dp0, k, rule, mode, singular_cache; plan=nothing, singular_order=4,
+    large_panels=nothing)
     cache = B.build_beat_cpu_assembly_cache(mesh, p1, dp0, rule; singular_order=singular_order,
         symmetry_mode=mode, near_static=plan)
     route == :condensed && return assemble_condensed_regular_operators(mesh, p1, dp0, k, rule;
@@ -39,24 +40,29 @@ function route_operators(route, mesh, p1, dp0, k, rule, mode, singular_cache; pl
         symmetry_mode=mode)
     return B.assemble_regular_galerkin_operators(mesh, p1, dp0, k, rule; backend=:cpu, skip_singular=false,
         singular_order=singular_order, singular_cache=singular_cache, cpu_cache=cache, symmetry_mode=mode,
-        cpu_regular_kernel=route)
+        cpu_regular_kernel=route, large_panels=large_panels)
 end
 
 """The fused Burton-Miller system on the CPU (`:scalar` or `:simd` regular and singular kernels)."""
-function fused_system(kernel, mesh, p1, dp0, q, k, rule, mode, singular_cache, identity; plan=nothing, singular_order=4)
+function fused_system(kernel, mesh, p1, dp0, q, k, rule, mode, singular_cache, identity; plan=nothing, singular_order=4,
+    large_panels=nothing)
     cache = B.build_beat_cpu_assembly_cache(mesh, p1, dp0, rule; singular_order=singular_order,
         symmetry_mode=mode, near_static=plan)
     return B.assemble_burton_miller_neumann_system_cpu(mesh, p1, dp0, q, k, rule;
         identity_p1_p1=identity[1], identity_p1_dp0=identity[2], singular_order=singular_order,
         singular_cache=singular_cache, cpu_cache=cache, symmetry_mode=mode,
-        regular_kernel=kernel, singular_kernel=kernel)
+        regular_kernel=kernel, singular_kernel=kernel, large_panels=large_panels)
 end
 
 """The reference: the unplanned operators with every pair of P taken out exactly as the
 plain passes put it in (regular rule; Duffy for touching identity pairs; Duffy minus
 regular on top of the regular rule for touching images), P's moment blocks put in, and
-the row weights applied to that change."""
-function reference_operators(mesh, p1, dp0, k, rule, mode, plan, plain; singular_order=4)
+the row weights applied to that change.
+
+With `large_panels`, `plain` carries the large-panel correction, so a pair of P comes out
+with the rules that correction gave it: each panel's own rule on its side, and a touching
+pair with a large panel at its raised Duffy order."""
+function reference_operators(mesh, p1, dp0, k, rule, mode, plan, plain; singular_order=4, large_panels=nothing)
     T = Float64
     kk = B.outgoing_wavenumber(k)
     delta = (zeros(ComplexF64, size(plain.single_layer)), zeros(ComplexF64, size(plain.double_layer)),
@@ -64,11 +70,20 @@ function reference_operators(mesh, p1, dp0, k, rule, mode, plan, plain; singular
     removed = (zeros(ComplexF64, size(plain.single_layer)), zeros(ComplexF64, size(plain.double_layer)),
                zeros(ComplexF64, size(plain.adjoint_double_layer)), zeros(ComplexF64, size(plain.hypersingular)))
     elements = B._beat_cpu_element_data(mesh, p1, dp0)
-    quadrature = B._beat_cpu_regular_quadrature_data(mesh, rule)
+    base_quadrature = B._beat_cpu_regular_quadrature_data(mesh, rule)
+    quadrature = large_panels === nothing ? base_quadrature :
+        B._beat_cpu_panel_quadrature(mesh, large_panels, base_quadrature)
     transforms = collect(B.symmetry_transforms(mode; include_identity=true))
-    singular = B.build_singular_correction_cache(mesh, singular_order)
-    images = [B._beat_cpu_image_singular_cache(mesh, singular_order, eachindex(mesh.faces), t) for t in transforms[2:end]]
+    order_of(pair) = large_panels === nothing || !B._large_panel_pair_is_large(large_panels, pair) ? singular_order :
+        B._large_panel_pair_order(large_panels, pair)
+    singular_by_order = Dict{Int,Any}()
+    images_by_order = Dict{Int,Any}()
     for pair in plan.moments.selection.pairs
+        order = order_of(pair)
+        singular = get!(() -> B.build_singular_correction_cache(mesh, order), singular_by_order, order)
+        images = get!(images_by_order, order) do
+            [B._beat_cpu_image_singular_cache(mesh, order, eachindex(mesh.faces), t) for t in transforms[2:end]]
+        end
         t = pair.transform
         trial_elements = t == 1 ? elements : B._beat_cpu_reflect_element_data(elements, transforms[t])
         trial_quadrature = t == 1 ? quadrature : B._beat_cpu_reflect_regular_quadrature_data(quadrature, transforms[t])
@@ -133,6 +148,54 @@ end
         # The singular cache may also be left to the route; it filters it.
         unfiltered = route_operators(:scalar, mesh, p1, dp0, k, rule, mode, B.build_singular_correction_cache(mesh, 4); plan=plan)
         @test all(a == b for (a, b) in zip(operator_tuple(unfiltered), operator_tuple(scalar)))
+    end
+end
+
+@testset "static near correction with large panels: P is the correction's, every other pair gets the panel rules" begin
+    for mode in (:off, :x, :xy, :ground)
+        mesh = large_panel_pairs_mesh(plane=mode == :ground ? 2 : 1)
+        p1, dp0 = B.build_p1_space(mesh), B.build_dp0_space(mesh)
+        rule = B.triangle_rule(Float64, 2)
+        k = 8 / 0.05
+        panels = B.large_panel_plan(B.LargePanelRules(mesh, 4), k)
+        @test panels !== nothing
+        @test 0 < count(!=(0), panels.panel_orders) < length(mesh.faces)
+        plan = B.build_near_correction_static_plan(mesh, mode; k_max=k)
+        large_pairs = count(pair -> B._large_panel_pair_is_large(panels, pair), plan.moments.selection.pairs)
+        @test large_pairs > 0
+        mode in (:x, :xy, :ground) &&
+            @test any(pair -> pair.transform > 1 && B._large_panel_pair_is_large(panels, pair), plan.moments.selection.pairs)
+        unfiltered = B.build_singular_correction_cache(mesh, 4)
+        filtered = B.near_correction_static_filter_singular_cache(unfiltered, plan)
+        none = route_operators(:scalar, mesh, p1, dp0, k, rule, mode, unfiltered)
+        panels_only = route_operators(:scalar, mesh, p1, dp0, k, rule, mode, unfiltered; large_panels=panels)
+        near_only = route_operators(:scalar, mesh, p1, dp0, k, rule, mode, filtered; plan=plan)
+        reference = reference_operators(mesh, p1, dp0, k, rule, mode, plan, panels_only; large_panels=panels)
+        # The test can tell: the panel rules move P's pairs, so counting them in both
+        # corrections, or leaving the panel rules out, misses the reference.
+        doubled = map((n, l, o) -> n .+ (l .- o), operator_tuple(near_only), operator_tuple(panels_only), operator_tuple(none))
+        @test relative(doubled[4], reference.hypersingular) > 1e-6
+        @test relative(near_only.hypersingular, reference.hypersingular) > 1e-3
+        for route in (:scalar, :simd)
+            both = route_operators(route, mesh, p1, dp0, k, rule, mode, filtered; plan=plan, large_panels=panels)
+            for (a, b) in zip(operator_tuple(both), operator_tuple(reference))
+                @test relative(a, b) < 1e-12
+            end
+        end
+        # The route filters the singular cache it is handed, for the panel rules' caches too.
+        both = route_operators(:simd, mesh, p1, dp0, k, rule, mode, unfiltered; plan=plan, large_panels=panels)
+        for (a, b) in zip(operator_tuple(both), operator_tuple(reference))
+            @test relative(a, b) < 1e-12
+        end
+        identity = (B.assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :p1; symmetry_mode=mode),
+                    B.assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :dp0; symmetry_mode=mode))
+        q = ComplexF64.(hcat([sin(i) for i in 1:dp0.global_dof_count], [cos(2i) for i in 1:dp0.global_dof_count]))
+        lhs, rhs_operator = B.burton_miller_neumann_matrices(reference, identity[1], identity[2], k)
+        for kernel in (:scalar, :simd)
+            fused = fused_system(kernel, mesh, p1, dp0, q, k, rule, mode, filtered, identity; plan=plan, large_panels=panels)
+            @test relative(fused.matrix, lhs) < 1e-12
+            @test relative(fused.rhs, rhs_operator * q) < 1e-12
+        end
     end
 end
 

@@ -1059,7 +1059,8 @@ function assemble_regular_galerkin_operators_cpu(
             color_groups,
             threaded_enabled,
             image_transforms,
-            k,
+            k;
+            near_static=near_static,
         )
         timing !== nothing && (timing["large_panel_corrections_cpu"] = panel_elapsed)
     end

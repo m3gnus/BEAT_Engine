@@ -19,8 +19,9 @@ end
 const V3 = SVector{3,Float64}
 include(joinpath(@__DIR__, "near_correction_static_helpers.jl"))
 
-"""The thin slab as a Gmsh 2.2 file (physical tag 1), for the compiled requests below."""
-const SLAB_MSH = let mesh = slab_mesh(n=3), path = tempname() * ".msh"
+"""A mesh as a Gmsh 2.2 file (physical tag 1), for the compiled requests below."""
+function msh_file(mesh)
+    path = tempname() * ".msh"
     open(path, "w") do io
         println(io, "\$MeshFormat\n2.2 0 8\n\$EndMeshFormat\n\$Nodes\n", length(mesh.vertices))
         for (i, v) in enumerate(mesh.vertices)
@@ -32,16 +33,19 @@ const SLAB_MSH = let mesh = slab_mesh(n=3), path = tempname() * ".msh"
         end
         println(io, "\$EndElements")
     end
-    path
+    return path
 end
+const SLAB_MSH = msh_file(slab_mesh(n=3))
+const PAIRS_MSH = msh_file(large_panel_pairs_mesh())
 
-"""The example request on a mesh: the thin slab (P holds tier 1 and band pairs) or the two
-tetrahedra of test_meshes (P is empty: the zero-selection case, Q8)."""
+"""The example request on a mesh: the thin slab (P holds tier 1 and band pairs), the
+short-reach pairs on large panels (`large_panel_pairs_mesh`), or the two tetrahedra of
+test_meshes (P is empty: the zero-selection case, Q8)."""
 function near_request(; enabled=true, assembly="direct_system", precision="float64", mesh=:slab)
     request = JSON.parsefile(joinpath(@__DIR__, "..", "..", "beat_contract", "example-exterior-request.json"))
-    request["compiled_system"]["meshes"][1]["file"] = mesh == :slab ? SLAB_MSH :
+    request["compiled_system"]["meshes"][1]["file"] = mesh == :slab ? SLAB_MSH : mesh == :pairs ? PAIRS_MSH :
         joinpath(@__DIR__, "..", "test_meshes", "two_tetrahedra.msh")
-    request["compiled_system"]["meshes"][1]["scale_to_m"] = mesh == :slab ? 1.0 : 0.1
+    request["compiled_system"]["meshes"][1]["scale_to_m"] = mesh == :tetrahedra ? 0.1 : 1.0
     request["compiled_system"]["boundaries"][1]["group"]["tag"] = 1
     request["frequencies_hz"] = [300.0]
     request["solver_options"]["quadrature_order"] = 2
@@ -92,6 +96,24 @@ end
     narrow = near_request()
     narrow["solver_options"]["near_correction_separation"] = 0.05
     @test captured_result(narrow)["diagnostics"]["near_correction"]["tier1_separation"] == 0.05
+end
+
+@testset "compiled static near correction with large panels: both run" begin
+    # k h = 8 on the large faces: the panel rules correct every pair outside P, and P stays
+    # the near correction's (near_correction_routes_tests.jl checks the operators).
+    large = Dict("frequencies_hz" => [8 / 0.05 * 343 / 2pi])
+    request(; kwargs...) = merge(near_request(; mesh=:pairs, kwargs...), large)
+    direct = captured_result(request())
+    operators = captured_result(request(assembly="operator_matrices"))
+    off = captured_result(request(enabled=false))
+    for result in (direct, operators, off)
+        @test result["diagnostics"]["large_panel_correction"] == "applied"
+        @test result["diagnostics"]["large_panel_count"] > 0
+    end
+    @test direct["diagnostics"]["near_correction"]["pairs"]["total"] > 0
+    p_direct, p_operators, p_off = (decoded(r, "bem_boundary_pressure") for r in (direct, operators, off))
+    @test norm(p_direct - p_operators) / norm(p_operators) < 1e-10
+    @test norm(p_direct - p_off) / norm(p_off) > 1e-6
 end
 
 @testset "compiled static near correction: refusals" begin

@@ -92,6 +92,36 @@ near_correction_static_excluded(::Nothing, transform_index::Int, test_index::Int
 near_correction_static_excluded(plan::NearCorrectionStaticPlan, transform_index::Int, test_index::Int) =
     @inbounds plan.excluded[transform_index][test_index]
 
+near_correction_static_excluded(lists::Vector{Vector{Vector{Int32}}}, transform_index::Int, test_index::Int) =
+    @inbounds lists[transform_index][test_index]
+
+"""The plan's exclusion lists re-indexed to the positions of `faces`, for a pass whose trial
+data holds only those faces (the large-panel correction's classes): per transform (1 =
+identity) and test face, the sorted positions in `faces` of the trial faces of P. `nothing`
+without a plan.
+"""
+near_correction_static_excluded_positions(::Nothing, faces, transform_count::Int) = nothing
+function near_correction_static_excluded_positions(plan::NearCorrectionStaticPlan, faces, transform_count::Int)
+    transform_count == length(plan.excluded) || error(
+        "The static near correction was prepared for $(length(plan.excluded)) symmetry transforms, but the pass " *
+        "assembles $(transform_count). Prepare it for the same symmetry.",
+    )
+    position = zeros(Int32, plan.face_count)
+    for (local_index, face) in enumerate(faces)
+        position[face] = Int32(local_index)
+    end
+    return [
+        [
+            begin
+                local_list = Int32[position[trial] for trial in list if position[trial] != 0]
+                isempty(local_list) ? _NEAR_STATIC_NONE : sort!(local_list)
+            end
+            for list in lists
+        ]
+        for lists in plan.excluded
+    ]
+end
+
 @inline function _near_static_skip(list::Vector{Int32}, trial_index::Integer)
     isempty(list) && return false
     lo = 1

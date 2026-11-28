@@ -29,3 +29,43 @@ function slab_mesh(; L=0.2, g=0.005, n=4, origin=V3(0.0, 0.0, 0.0), open_x0=fals
     end
     return BoundaryMesh(vertices, faces, fill(1, length(faces)))
 end
+
+"""Short-reach pairs of P on panels above the large-panel limit at k = 8 / h.
+
+A pair of P can only hold a large panel when it reaches less than about 1.5 h,
+because the moment cache refuses k * reach > 12; on a uniform mesh P's band pairs
+reach further and refuse first. So this mesh holds the short-reach kinds apart
+(0.1 to 0.6 m between groups, s >= 2 across groups): two large faces facing
+across 0.05 h (tier 1, separated), a large fin of two faces sharing an edge and
+open 8 degrees (tier 1, edge contact), the same facing pair at 0.3 h (below the
+limit), a lone large face, and a large face lying 4 degrees off the symmetry
+plane `plane` (1 = x, 2 = y) with an edge on it, so that it and its image form
+a fold (tier 1, image contact).
+"""
+function large_panel_pairs_mesh(; h=0.05, plane=1)
+    vertices = V3[]
+    faces = NTuple{3,Int}[]
+    ex, ey, ez = V3(1, 0, 0), V3(0, 1, 0), V3(0, 0, 1)
+    function face!(points...)
+        append!(vertices, points)
+        n = length(vertices)
+        push!(faces, (n - 2, n - 1, n))
+    end
+    triangle(o, u, v, size) = (o, o + size * u, o + size * (u / 2 + sqrt(3) / 2 * v))
+    for (origin, size) in ((V3(0.1, 0.1, 0.1), h), (V3(0.4, 0.1, 0.1), 0.3h))
+        face!(triangle(origin, ex, ey, size)...)
+        face!(reverse(triangle(origin + 0.05size * ez, ex, ey, size))...)
+    end
+    fin = V3(0.1, 0.4, 0.1)
+    append!(vertices, [fin, fin + h * ex, fin + h * (ex / 2 + sqrt(3) / 2 * ey),
+        fin + h * (ex / 2 + sqrt(3) / 2 * (cosd(8) * ey + sind(8) * ez))])
+    n = length(vertices)
+    push!(faces, (n - 3, n - 2, n - 1), (n - 2, n - 3, n))
+    face!(triangle(V3(0.4, 0.4, 0.1), ex, ey, h)...)
+    # The face on the plane: an edge along z on it, the third vertex 4 degrees off it.
+    normal = plane == 1 ? ex : ey
+    along = plane == 1 ? ey : ex
+    edge = V3(0.0, 0.0, 0.0) + 0.7 * along + 0.1 * ez
+    face!(edge, edge + h * ez, edge + h * ez / 2 + sqrt(3) / 2 * h * (cosd(4) * along + sind(4) * normal))
+    return BoundaryMesh(vertices, faces, fill(1, length(faces)))
+end

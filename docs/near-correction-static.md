@@ -234,6 +234,39 @@ kernels get a one-word placeholder and a row width of 0, and every route
 assembles exactly what it did before; a plan of zero pairs is bit-identical
 too.
 
+**Large panels.** The large-panel correction (`docs/Large Panels.md`) also
+replaces BEAT's fixed rules, on pairs with a panel above `k * h = 6`, by adding
+`I(fine, fine) - I(base, base)` after the base passes. The two run together, and
+neither turns the other off:
+
+- **P is the static correction's alone.** Its moments are exact in `k` up to
+  the real band (`k * reach <= 12`), whatever the panels' electrical size, so
+  the large-panel correction leaves P out exactly as the base passes do: its
+  regular pass reads the same exclusion lists (re-indexed to each panel class,
+  `near_correction_static_excluded_positions`) and on Metal the same bitmap;
+  its raised-order Duffy caches and its base caches are filtered for P
+  (`near_correction_static_filter_singular_cache`), and so are its image
+  caches. Adding `I(fine) - I(base)` to a pair of P would count it a second
+  time, against a base term the exclusion has already taken out.
+- **Every pair outside P gets the panel rules,** regular, touching and image,
+  exactly as without the static correction. Field evaluation is not part of
+  P and keeps its per-panel source rules.
+
+So a pair of P with a large panel is integrated by its moments, and a large
+pair outside P by the panel rules; the diagnostics report both
+(`large_panel_correction` `applied` beside `near_correction`). The real band
+bounds what that covers: a pair of P can only hold a panel above the limit if
+it reaches less than about 2 face sizes (`12 / 6`), so in practice those are
+close facing panels, folds and image folds; on a uniform mesh P's band pairs
+reach about 2.5 face sizes and the moment cache refuses the request (naming
+the remedy: a lower highest frequency, a finer mesh, or the correction off)
+before any of its panels passes the limit. Tested in
+`near_correction_routes_tests.jl` (every CPU route and symmetry against a
+pair-by-pair reference, with a check that counting P twice fails it),
+`metal_near_correction_routes_tests.jl` (Metal against the CPU) and
+`compiled_near_correction_tests.jl` (both through the driver). The tensor
+near-pair correction of source requests still refuses a large-panel plan.
+
 **Requests.** `solver_options.near_correction_enabled` (default false),
 `near_correction_scheme` (`"static"`, the only scheme compiled solves run),
 `near_correction_separation` (0.5) and `near_correction_singular_closeness`

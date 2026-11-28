@@ -23,22 +23,23 @@ case_mesh(mode) = float32_mesh(mode == :off ? slab_mesh() :
 host(o) = map(Array, (o.single_layer, o.double_layer, o.adjoint_double_layer, o.hypersingular))
 
 """Metal's three routes for one plan (or none): four operators, fused system, combined A and C."""
-function metal_routes(mesh, p1, dp0, k, rule, mode, plan, singular, identity, q)
+function metal_routes(mesh, p1, dp0, k, rule, mode, plan, singular, identity, q; large_panels=nothing)
     cache = B.build_metal_regular_assembly_cache(mesh, p1, dp0, rule; singular_order=4, symmetry_mode=mode, near_static=plan)
     device_singular = B.build_metal_singular_correction_cache(singular)
     try
         operators = B.metal_host_operators(assemble_regular_galerkin_operators(mesh, p1, dp0, k, rule;
             backend=:metal, skip_singular=false, singular_order=4, device_cache=cache, singular_cache=singular,
-            device_singular_cache=device_singular, symmetry_mode=mode))
+            device_singular_cache=device_singular, symmetry_mode=mode, large_panels=large_panels))
         four = host(operators)
         B.release_operator_storage!(operators)
         system = B.assemble_burton_miller_neumann_system_metal(mesh, p1, dp0, q, k, rule; device_cache=cache,
             singular_cache=singular, device_singular_cache=device_singular, identity_p1_p1=identity[1],
-            identity_p1_dp0=identity[2], singular_order=4, symmetry_mode=mode)
+            identity_p1_dp0=identity[2], singular_order=4, symmetry_mode=mode, large_panels=large_panels)
         fused = (Array(system.matrix), Array(system.rhs))
         B.release_metal_burton_miller_system!(system)
         combined = nothing
-        if mode in (:off, :x, :xy)
+        # The combined coupled assembly takes no large-panel plan (the BEM half of a coupled solve).
+        if large_panels === nothing && mode in (:off, :x, :xy)
             prepared = (device_cache=cache, device_singular_cache=device_singular, singular_cache=singular,
                 symmetry_mode=mode, identity_p1_p1=identity[1], identity_p1_dp0=identity[2], p1=p1, dp0=dp0)
             result = B.assemble_coupled_burton_miller_metal(mesh, prepared, k)
@@ -85,6 +86,41 @@ end
                 @test relative(metal.combined[1], lhs) < 2e-5
                 @test relative(metal.combined[2], -rhs_operator) < 2e-5
             end
+        end
+    end
+end
+
+@testset "Metal static near correction with large panels agrees with the CPU" begin
+    # near_correction_routes_tests.jl checks the CPU against an independent reference.
+    T = Float32
+    for storage in ("shared", "private"), mode in (:off, :x, :xy, :ground)
+        withenv("BLAB_METAL_OPERATOR_STORAGE" => storage) do
+            mesh = float32_mesh(large_panel_pairs_mesh(plane=mode == :ground ? 2 : 1))
+            p1, dp0 = build_p1_space(mesh), build_dp0_space(mesh)
+            rule = triangle_rule(T, 2)
+            k = T(8 / 0.05)
+            panels = large_panel_plan(LargePanelRules(mesh, 4), k)
+            @test panels !== nothing
+            plan = build_near_correction_static_plan(mesh, mode; k_max=Float64(k))
+            @test any(pair -> B._large_panel_pair_is_large(panels, pair), plan.moments.selection.pairs)
+            singular = near_correction_static_filter_singular_cache(build_singular_correction_cache(mesh, 4), plan)
+            identity = (assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :p1; symmetry_mode=mode),
+                        assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :dp0; symmetry_mode=mode))
+            q = ComplexF32.(hcat([sin(i) for i in 1:dp0.global_dof_count], [cos(2i) for i in 1:dp0.global_dof_count]))
+            cpu_cache = B.build_beat_cpu_assembly_cache(mesh, p1, dp0, rule; singular_order=4, symmetry_mode=mode, near_static=plan)
+            cpu = assemble_regular_galerkin_operators(mesh, p1, dp0, k, rule; backend=:cpu, skip_singular=false,
+                singular_order=4, singular_cache=singular, cpu_cache=cpu_cache, symmetry_mode=mode, large_panels=panels)
+            near_only = assemble_regular_galerkin_operators(mesh, p1, dp0, k, rule; backend=:cpu, skip_singular=false,
+                singular_order=4, singular_cache=singular, cpu_cache=cpu_cache, symmetry_mode=mode)
+            lhs, rhs_operator = B.burton_miller_neumann_matrices(cpu, identity[1], identity[2], k)
+            metal = metal_routes(mesh, p1, dp0, k, rule, mode, plan, singular, identity, q; large_panels=panels)
+            # The panel rules are far above Float32 round-off here.
+            @test relative(cpu.hypersingular, near_only.hypersingular) > 1e-3
+            for (a, b) in zip(metal.four, (cpu.single_layer, cpu.double_layer, cpu.adjoint_double_layer, cpu.hypersingular))
+                @test relative(a, b) < 2e-5
+            end
+            @test relative(metal.fused[1], lhs) < 2e-5
+            @test relative(metal.fused[2], rhs_operator * q) < 2e-5
         end
     end
 end

@@ -25,6 +25,12 @@
 #
 # `LargePanelRules` lives as long as a request and owns what does not depend on
 # frequency. `large_panel_plan` returns this frequency's decision, or `nothing`.
+#
+# With the static near correction (BeatEngineNearRoutes.jl) the pairs of its
+# set P are its alone: it removes them from the regular pass and the Duffy
+# caches and rebuilds them from moments that are exact in k, so every pass here
+# leaves them out too (`near_static`), and corrects the pairs outside P as
+# without it. See docs/near-correction-static.md, "Large panels".
 
 const BEAT_LARGE_PANEL_MAX_ORDER = 24
 const BEAT_LARGE_PANEL_MAX_SINGULAR_ORDER = 16
@@ -58,8 +64,9 @@ struct LargePanelRules{T<:AbstractFloat}
     max_edges::Vector{Float64}
     singular_order::Int
     panel_rules::Dict{Int,TriangleRule{T}}
-    singular_caches::Dict{Tuple{Int,Vector{Int}},SingularCorrectionCache{T}}
-    image_singular_caches::Dict{Tuple{Int,SVector{3,Int},Vector{Int}},BeatCpuImageSingularCache{T}}
+    # Keyed by order, element set and the static near-correction plan the cache leaves out (0: none).
+    singular_caches::Dict{Tuple{Int,Vector{Int},UInt},SingularCorrectionCache{T}}
+    image_singular_caches::Dict{Tuple{Int,SVector{3,Int},Vector{Int},UInt},BeatCpuImageSingularCache{T}}
     lock::ReentrantLock
 end
 
@@ -71,8 +78,8 @@ function LargePanelRules(mesh::BoundaryMesh{T}, singular_order::Int=4) where {T<
     ]
     return LargePanelRules{T}(
         mesh.face_vertices, max_edges, singular_order,
-        Dict{Int,TriangleRule{T}}(), Dict{Tuple{Int,Vector{Int}},SingularCorrectionCache{T}}(),
-        Dict{Tuple{Int,SVector{3,Int},Vector{Int}},BeatCpuImageSingularCache{T}}(), ReentrantLock(),
+        Dict{Int,TriangleRule{T}}(), Dict{Tuple{Int,Vector{Int},UInt},SingularCorrectionCache{T}}(),
+        Dict{Tuple{Int,SVector{3,Int},Vector{Int},UInt},BeatCpuImageSingularCache{T}}(), ReentrantLock(),
     )
 end
 
@@ -294,12 +301,16 @@ end
 
 # The correction's regular half. Test ownership is that of the regular pass, so
 # the colouring keeps the writes race-free. `apply_test!` is the regular pass's
-# per-test kernel call.
+# per-test kernel call; its last argument lists the trial positions of the class
+# that the static near correction owns (none without one).
 function _beat_cpu_panel_regular_pass!(
-    apply_test!, elements, passes, plan, indices, image_transforms, color_groups, threaded_enabled::Bool, scratch,
+    apply_test!, elements, passes, plan, indices, image_transforms, color_groups, threaded_enabled::Bool, scratch;
+    near_static=nothing,
 )
     (; base_quadrature, quadrature) = passes
     classes = _beat_cpu_panel_classes(elements, passes, plan, indices, image_transforms)
+    excluded = [near_correction_static_excluded_positions(near_static, class.indices, 1 + length(image_transforms))
+                for class in classes]
     base_class = isempty(classes) ? 0 : (first(classes).order == 0 ? 1 : 0)
     costs = _beat_cpu_panel_regular_costs(passes, plan, indices)
     _beat_cpu_panel_regular_groups!(color_groups, scratch, threaded_enabled, costs) do test_index, work
@@ -307,11 +318,13 @@ function _beat_cpu_panel_regular_pass!(
         test_large = plan.panel_orders[test_index] != 0
         for (class_index, class) in enumerate(classes)
             !test_large && class_index == base_class && continue
-            apply_test!(test_data, quadrature[test_index], class.elements, class.fine, work, true)
-            apply_test!(test_data, base_quadrature[test_index], class.elements, class.negated_base, work, true)
+            skip = near_correction_static_excluded(excluded[class_index], 1, test_index)
+            apply_test!(test_data, quadrature[test_index], class.elements, class.fine, work, true, skip)
+            apply_test!(test_data, base_quadrature[test_index], class.elements, class.negated_base, work, true, skip)
             for image in eachindex(class.image_elements)
-                apply_test!(test_data, quadrature[test_index], class.image_elements[image], class.image_fine[image], work, false)
-                apply_test!(test_data, base_quadrature[test_index], class.image_elements[image], class.image_negated_base[image], work, false)
+                skip = near_correction_static_excluded(excluded[class_index], 1 + image, test_index)
+                apply_test!(test_data, quadrature[test_index], class.image_elements[image], class.image_fine[image], work, false, skip)
+                apply_test!(test_data, base_quadrature[test_index], class.image_elements[image], class.image_negated_base[image], work, false, skip)
             end
         end
     end
@@ -335,17 +348,29 @@ function _large_panel_pairs(plan, pairs_by_test, order; negate::Bool=false)
     ]
 end
 
-function _large_panel_singular_cache(mesh, plan::LargePanelPlan, order::Int, indices)
+_large_panel_near_key(::Nothing) = UInt(0)
+_large_panel_near_key(near_static) = objectid(near_static)
+
+# Without the static near correction's pairs, like the assembly's own caches.
+function _large_panel_singular_cache(mesh, plan::LargePanelPlan, order::Int, indices, near_static=nothing)
     rules = plan.rules
     return lock(rules.lock) do
-        get!(() -> build_singular_correction_cache(mesh, order, indices), rules.singular_caches, (order, collect(Int, indices)))
+        get!(rules.singular_caches, (order, collect(Int, indices), _large_panel_near_key(near_static))) do
+            near_correction_static_filter_singular_cache(build_singular_correction_cache(mesh, order, indices), near_static)
+        end
     end
 end
 
-function _large_panel_image_singular_cache(mesh, plan::LargePanelPlan, order::Int, indices, transform)
+# `transform_index` counts the identity as 1, as the near correction's lists do.
+function _large_panel_image_singular_cache(
+    mesh, plan::LargePanelPlan, order::Int, indices, transform, near_static=nothing, transform_index::Int=0,
+)
     rules = plan.rules
     return lock(rules.lock) do
-        get!(() -> _beat_cpu_image_singular_cache(mesh, order, indices, transform), rules.image_singular_caches, (order, transform.signs, collect(Int, indices)))
+        get!(rules.image_singular_caches, (order, transform.signs, collect(Int, indices), _large_panel_near_key(near_static))) do
+            _beat_cpu_image_singular_cache(mesh, order, indices, transform;
+                near_static=near_static, transform_index=transform_index)
+        end
     end
 end
 
@@ -398,7 +423,8 @@ orbit weights and the identity terms.
 """
 function _beat_cpu_bm_apply_large_panels!(
     lhs, rhs, q_complex, mesh::BoundaryMesh{T}, plan::LargePanelPlan{T}, elements, base_quadrature, base_singular_cache,
-    indices, color_groups, threaded_enabled::Bool, image_transforms, k::T, coupling::Complex{T}, singular_rule_form,
+    indices, color_groups, threaded_enabled::Bool, image_transforms, k::T, coupling::Complex{T}, singular_rule_form;
+    near_static=nothing,
 ) where {T<:AbstractFloat}
     passes = BeatCpuPanelPasses(mesh, plan, elements, base_quadrature, image_transforms)
     groups = threaded_enabled ? color_groups : _beat_cpu_element_color_groups(mesh, indices)
@@ -406,16 +432,16 @@ function _beat_cpu_bm_apply_large_panels!(
                for _ in 1:(threaded_enabled ? Threads.nthreads() : 1)]
     _beat_cpu_transpose_square!(lhs)
     _beat_cpu_panel_regular_pass!(
-        elements, passes, plan, indices, image_transforms, groups, threaded_enabled, scratch,
-    ) do test_data, test_quad, trial_elements, soa, work, skip_adjacent
+        elements, passes, plan, indices, image_transforms, groups, threaded_enabled, scratch; near_static=near_static,
+    ) do test_data, test_quad, trial_elements, soa, work, skip_adjacent, excluded
         _beat_cpu_bm_regular_test_simd!(
-            lhs, rhs, q_complex, test_data, test_quad, trial_elements, soa, k, coupling, work, skip_adjacent,
+            lhs, rhs, q_complex, test_data, test_quad, trial_elements, soa, k, coupling, work, skip_adjacent, excluded,
         )
     end
     _beat_cpu_transpose_square!(lhs)
     _beat_cpu_bm_apply_large_panel_singular!(
         lhs, rhs, q_complex, mesh, plan, passes, base_singular_cache, indices, color_groups, threaded_enabled,
-        image_transforms, k, coupling, singular_rule_form,
+        image_transforms, k, coupling, singular_rule_form; near_static=near_static,
     )
     return nothing
 end
@@ -423,11 +449,13 @@ end
 # The touching pairs. Host arrays only: Metal hands in its shared buffers.
 function _beat_cpu_bm_apply_large_panel_singular!(
     lhs, rhs, q_complex, mesh::BoundaryMesh{T}, plan::LargePanelPlan{T}, passes, base_singular_cache,
-    indices, color_groups, threaded_enabled::Bool, image_transforms, k::T, coupling::Complex{T}, singular_rule_form,
+    indices, color_groups, threaded_enabled::Bool, image_transforms, k::T, coupling::Complex{T}, singular_rule_form;
+    near_static=nothing,
 ) where {T<:AbstractFloat}
     elements = passes.elements
+    base_singular_cache = near_correction_static_filter_singular_cache(base_singular_cache, near_static)
     for order in _large_panel_singular_order_set(plan)
-        cache = _large_panel_singular_cache(mesh, plan, order, indices)
+        cache = _large_panel_singular_cache(mesh, plan, order, indices, near_static)
         fine_pairs = _large_panel_pairs(plan, cache.pairs_by_test, order)
         base_pairs = _large_panel_pairs(plan, base_singular_cache.pairs_by_test, order; negate=true)
         fine_rules = singular_rule_form(cache.rules)
@@ -437,8 +465,10 @@ function _beat_cpu_bm_apply_large_panel_singular!(
             _beat_cpu_bm_singular_test!(lhs, rhs, q_complex, elements, base_pairs[test_index], base_rules, k, coupling)
         end
         for (transform_index, transform) in enumerate(image_transforms)
-            image_cache = _large_panel_image_singular_cache(mesh, plan, order, indices, transform)
-            image_base = _large_panel_image_singular_cache(mesh, plan, plan.rules.singular_order, indices, transform)
+            image_cache = _large_panel_image_singular_cache(mesh, plan, order, indices, transform,
+                near_static, transform_index + 1)
+            image_base = _large_panel_image_singular_cache(mesh, plan, plan.rules.singular_order, indices, transform,
+                near_static, transform_index + 1)
             fine_image_pairs = _large_panel_pairs(plan, image_cache.pairs_by_test, order)
             base_image_pairs = _large_panel_pairs(plan, image_base.pairs_by_test, order; negate=true)
             image_fine_rules = singular_rule_form(image_cache.rules)
@@ -465,8 +495,10 @@ end
 """The same correction for the four operators, in place, before the orbit weights."""
 function _beat_cpu_apply_large_panels!(
     operators, mesh::BoundaryMesh{T}, plan::LargePanelPlan{T}, elements, base_quadrature, base_singular_cache,
-    indices, color_groups, threaded_enabled::Bool, image_transforms, k::T,
+    indices, color_groups, threaded_enabled::Bool, image_transforms, k::T;
+    near_static=nothing,
 ) where {T<:AbstractFloat}
+    base_singular_cache = near_correction_static_filter_singular_cache(base_singular_cache, near_static)
     passes = BeatCpuPanelPasses(mesh, plan, elements, base_quadrature, image_transforms)
     groups = threaded_enabled ? color_groups : _beat_cpu_element_color_groups(mesh, indices)
     scratch = [BeatCpuOperatorRegularScratch{T}(_BEAT_CPU_REGULAR_BLOCK_SIZE)
@@ -475,18 +507,18 @@ function _beat_cpu_apply_large_panels!(
     _beat_cpu_transpose_square!(double_layer)
     _beat_cpu_transpose_square!(hypersingular)
     _beat_cpu_panel_regular_pass!(
-        elements, passes, plan, indices, image_transforms, groups, threaded_enabled, scratch,
-    ) do test_data, test_quad, trial_elements, soa, work, skip_adjacent
+        elements, passes, plan, indices, image_transforms, groups, threaded_enabled, scratch; near_static=near_static,
+    ) do test_data, test_quad, trial_elements, soa, work, skip_adjacent, excluded
         _beat_cpu_accumulate_regular_test_simd!(
             single_layer, double_layer, adjoint_double_layer, hypersingular,
-            test_data, test_quad, trial_elements, soa, k, work, skip_adjacent,
+            test_data, test_quad, trial_elements, soa, k, work, skip_adjacent, excluded,
         )
     end
     _beat_cpu_transpose_square!(double_layer)
     _beat_cpu_transpose_square!(hypersingular)
 
     for order in _large_panel_singular_order_set(plan)
-        cache = _large_panel_singular_cache(mesh, plan, order, indices)
+        cache = _large_panel_singular_cache(mesh, plan, order, indices, near_static)
         fine_pairs = _large_panel_pairs(plan, cache.pairs_by_test, order)
         base_pairs = _large_panel_pairs(plan, base_singular_cache.pairs_by_test, order; negate=true)
         _beat_cpu_panel_groups!(indices, color_groups, threaded_enabled) do test_index
@@ -496,8 +528,10 @@ function _beat_cpu_apply_large_panels!(
                 elements, base_pairs[test_index], base_singular_cache.rules, k)
         end
         for (transform_index, transform) in enumerate(image_transforms)
-            image_cache = _large_panel_image_singular_cache(mesh, plan, order, indices, transform)
-            image_base = _large_panel_image_singular_cache(mesh, plan, plan.rules.singular_order, indices, transform)
+            image_cache = _large_panel_image_singular_cache(mesh, plan, order, indices, transform,
+                near_static, transform_index + 1)
+            image_base = _large_panel_image_singular_cache(mesh, plan, plan.rules.singular_order, indices, transform,
+                near_static, transform_index + 1)
             fine_image_pairs = _large_panel_pairs(plan, image_cache.pairs_by_test, order)
             base_image_pairs = _large_panel_pairs(plan, image_base.pairs_by_test, order; negate=true)
             image_elements = passes.image_elements[transform_index]
