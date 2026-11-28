@@ -54,13 +54,9 @@ function _assemble_regular_galerkin_operators_metal_native(
     near_static = _near_static_resolve(near_static, native_cache)
     if near_static !== nothing
         _near_static_require_alone(near_static, near_correction_cache, image_near_correction_cache)
-        refusal = _near_static_metal_modes_refusal()
-        refusal === nothing || error(refusal)
+        require_near_correction_static_backend(:metal)
         _near_static_require_singular(near_static, skip_singular)
-        (metal_singular_cache === nothing || singular_cache !== nothing) || error(
-            "With the static near correction, pass the host singular cache the device singular cache was built " *
-            "from (filtered for the plan), so the assembly can check it.",
-        )
+        _near_static_require_host_singular(near_static, metal_singular_cache, singular_cache)
     end
 
     operators = nothing

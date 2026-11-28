@@ -15,8 +15,10 @@ The code is `src/BeatEngineNearSelection.jl` (selection),
 `src/BeatEngineNearRoutes.jl` (exclusion, addition, request options); the
 tests are `tests/near_correction_static_tests.jl`,
 `tests/near_correction_routes_tests.jl`,
-`tests/metal_near_correction_routes_tests.jl` (Metal hardware) and
-`tests/compiled_near_correction_tests.jl` (the compiled driver).
+`tests/metal_near_correction_routes_tests.jl` (Metal hardware),
+`tests/compiled_near_correction_tests.jl` (the compiled driver) and
+`tests/metal_compiled_near_correction_tests.jl` (the compiled Metal worker:
+sweep pipelines, rigid ground on the coupled route, readiness).
 
 ## Pair classification
 
@@ -211,7 +213,8 @@ then does two things:
    filtered when the CPU or Metal assembly cache is built with the plan).
    A pair of P reaches the operators from nowhere else.
 2. **Add.** At each frequency the cache contracts P's blocks at the signed
-   wavenumber and the route adds them, before the symmetry row weights, in
+   wavenumber (into a buffer the plan keeps for the next frequency; a sweep
+   pipeline's producer takes a second one) and the route adds them, before the symmetry row weights, in
    the form it assembles: S, K', D and H for the four-operator routes;
    `-D + (i/k) H` and `(-S - (i/k) K') q` for the fused Burton-Miller
    system; `-D + (i/k) H` and `-S - (i/k) K'` (that is, -dC) for the combined
@@ -277,8 +280,16 @@ it report `near_correction` and warn.
 `near_correction_separation` (0.5) and `near_correction_singular_closeness`
 (0.3); the tier 1 split (0.1, 0.15) is fixed, pulled down with a smaller
 band limit. The worker advertises `near_correction_schemes` per backend (CPU
-and Metal: `static`). Results carry the selection counts, thresholds, `k_max`,
+and Metal: `static`) and lists none for a backend it cannot run the scheme on:
+CUDA, ROCm, Metal in a worker that has not loaded it, and Metal when
+`BLAB_METAL_*` selects a mode without the exclusion bitmap. Negotiation then
+refuses the request before submission. Results carry the selection counts, thresholds, `k_max`,
 term count and build time in `diagnostics.near_correction`.
+
+Both compiled bundles' precompile workloads solve near-on requests (a thin
+slab with tier 1 and band pairs, both exterior assemblies and precisions, and
+the small coupled request on CPU BEM), and the Metal kernel inventory is
+observed with the correction on as well as off.
 
 **Refusals**, each naming the remedy: CUDA and ROCm; host-staged Metal
 assembly and Metal's non-default regular or singular kernel modes; interior

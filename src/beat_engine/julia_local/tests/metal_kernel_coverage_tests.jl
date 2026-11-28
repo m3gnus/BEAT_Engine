@@ -75,14 +75,32 @@ function observed_metal_signatures()
                     @test outcome.solved_count == 2
                 end
             end
+            # The static near correction on: the same kernels read a real exclusion bitmap
+            # (a thin slab puts pairs in P) on the fused and four-operator paths, and on the
+            # coupled combined path below.
+            slab = joinpath(directory, "slab.msh")
+            write(slab, Bundle.workload_thin_slab_mesh())
+            for assembly in ("direct_system", "operator_matrices")
+                request = Bundle.workload_request(slab, "off")
+                request["frequencies_hz"] = [1000.0, 2000.0]
+                merge!(request["solver_options"], Bundle.near_correction_workload_options(),
+                    Dict("bem_backend" => "metal", "burton_miller_assembly" => assembly))
+                request = JSON.parse(JSON.json(request))
+                outcome = redirect_stdout(devnull) do
+                    Bundle.solve_request(request; event_mode=true)
+                end
+                @test !outcome.cancelled
+                @test outcome.solved_count == 2
+            end
             # Coupled FEM-BEM requests with the production Metal defaults (combined A/C
             # assembly, row scaling, packed singular groups). Boundary Lab projects
             # request interface-radiated pressure; orders 1/2/4 cover the regular rules
             # and the singular rules' point-count groups.
-            for order in (1, 2, 4)
+            for order in (1, 2, 4), near in (false, true)
                 request = Bundle.coupled_workload_request(; bem_backend="metal", radiation=true)
                 request["solver_options"] = merge(Dict{String,Any}(request["solver_options"]),
-                    Dict("quadrature_order" => order, "singular_order" => order))
+                    Dict("quadrature_order" => order, "singular_order" => order),
+                    near ? Bundle.near_correction_workload_options() : Dict{String,Any}())
                 request = JSON.parse(JSON.json(request))
                 outcome = redirect_stdout(devnull) do
                     Bundle.solve_request(request; event_mode=true)

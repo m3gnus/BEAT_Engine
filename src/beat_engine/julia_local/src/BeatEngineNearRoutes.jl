@@ -36,6 +36,10 @@ const NEAR_CORRECTION_SCHEMES = ("static",)
 
 const _NEAR_STATIC_NONE = Int32[]
 
+"""One pair's contracted blocks, as `near_correction_static_blocks` returns them."""
+const NearCorrectionStaticBlocks = NamedTuple{(:single_layer, :double_layer, :adjoint_double_layer, :hypersingular),
+    Tuple{SVector{3,ComplexF64},SMatrix{3,3,ComplexF64,9},SVector{3,ComplexF64},SMatrix{3,3,ComplexF64,9}}}
+
 """Everything the assembly routes need for one request's static near correction.
 
 `excluded[t][i]` lists, sorted, the trial faces j whose pair (i, j) under
@@ -49,6 +53,10 @@ struct NearCorrectionStaticPlan
     face_count::Int
     excluded::Vector{Vector{Vector{Int32}}}
     selection_seconds::Float64
+    # Contracted-block buffers reused across frequencies (`_near_static_foreach_block`); a
+    # pool rather than one buffer, because a sweep pipeline assembles on a producer task.
+    block_buffers::Vector{Vector{NearCorrectionStaticBlocks}}
+    block_lock::ReentrantLock
 end
 
 """Build the selection, the moment cache and the exclusion lists for one request.
@@ -82,7 +90,9 @@ function build_near_correction_static_plan(
         sort!(list)
         allunique(list) || error("near_correction_static_plan: a pair of P is listed twice.")
     end
-    return NearCorrectionStaticPlan(moments, mode, face_count, excluded, selection_seconds)
+    return NearCorrectionStaticPlan(
+        moments, mode, face_count, excluded, selection_seconds, Vector{NearCorrectionStaticBlocks}[], ReentrantLock(),
+    )
 end
 
 near_correction_static_pair_count(plan::NearCorrectionStaticPlan) = length(plan.moments.selection.pairs)
@@ -187,6 +197,16 @@ function _near_static_require_singular(near_static, skip_singular::Bool)
     return nothing
 end
 
+"""Refuse a device singular cache passed without the host cache it was built from: the
+assembly can only check the host cache for pairs of P (Metal's four-operator and fused routes)."""
+function _near_static_require_host_singular(near_static, device_singular_cache, singular_cache)
+    (near_static === nothing || device_singular_cache === nothing || singular_cache !== nothing) || error(
+        "With the static near correction, pass the host singular cache the device singular cache was built " *
+        "from (filtered for the plan), so the assembly can check it.",
+    )
+    return nothing
+end
+
 """A singular cache without the pairs of P under `transform_index` (1 = identity).
 
 Works on `SingularCorrectionCache` and on the CPU image caches (anything with
@@ -240,11 +260,13 @@ _near_static_check_singular_cache(cache, ::Nothing, transform_index, label) = no
 # ---------------------------------------------------------------------------
 # Contracted blocks and the three scatters.
 
-"""Contract every pair of P at signed wavenumber `k` (threaded); one block tuple per pair."""
-function _near_static_contract(plan::NearCorrectionStaticPlan, k::Real; threaded::Bool=true)
-    count = near_correction_static_pair_count(plan)
-    blocks = Vector{NamedTuple{(:single_layer, :double_layer, :adjoint_double_layer, :hypersingular),
-        Tuple{SVector{3,ComplexF64},SMatrix{3,3,ComplexF64,9},SVector{3,ComplexF64},SMatrix{3,3,ComplexF64,9}}}}(undef, count)
+# Most buffers a plan keeps: the sweep thread and one pipeline producer.
+const _NEAR_STATIC_KEPT_BUFFERS = 2
+
+"""Contract every pair of P at signed wavenumber `k` (threaded) into `blocks`, one tuple per pair."""
+function _near_static_contract!(blocks::Vector{NearCorrectionStaticBlocks}, plan::NearCorrectionStaticPlan, k::Real;
+    threaded::Bool=true)
+    count = length(blocks)
     kk = Float64(k)
     if threaded && Threads.nthreads() > 1 && count > 256
         Threads.@threads for index in 1:count
@@ -259,15 +281,29 @@ function _near_static_contract(plan::NearCorrectionStaticPlan, k::Real; threaded
 end
 
 """Contract P at signed wavenumber `k` and call `f(rows, columns, dp0, block)` for every pair:
-the test face's P1 rows, the trial face's P1 columns and DP0 column, and its four blocks."""
+the test face's P1 rows, the trial face's P1 columns and DP0 column, and its four blocks.
+
+The block buffer comes from the plan's pool and goes back to it, so a sweep does
+not allocate one per frequency (26 MB on a 67,688-pair plan); concurrent callers
+(a pipeline producer and the sweep) each take their own."""
 function _near_static_foreach_block(f, plan::NearCorrectionStaticPlan, p1_space::P1Space, dp0_space::DP0Space, k::Real)
-    near_correction_static_pair_count(plan) == 0 && return 0
-    blocks = _near_static_contract(plan, k)
-    @inbounds for (index, pair) in enumerate(plan.moments.selection.pairs)
-        f(p1_space.local_to_global[pair.test_index], p1_space.local_to_global[pair.trial_index],
-          dp0_space.local_to_global[pair.trial_index], blocks[index])
+    count = near_correction_static_pair_count(plan)
+    count == 0 && return 0
+    blocks = lock(plan.block_lock) do
+        isempty(plan.block_buffers) ? Vector{NearCorrectionStaticBlocks}(undef, count) : pop!(plan.block_buffers)
     end
-    return length(blocks)
+    try
+        _near_static_contract!(blocks, plan, k)
+        @inbounds for (index, pair) in enumerate(plan.moments.selection.pairs)
+            f(p1_space.local_to_global[pair.test_index], p1_space.local_to_global[pair.trial_index],
+              dp0_space.local_to_global[pair.trial_index], blocks[index])
+        end
+    finally
+        lock(plan.block_lock) do
+            length(plan.block_buffers) < _NEAR_STATIC_KEPT_BUFFERS && push!(plan.block_buffers, blocks)
+        end
+    end
+    return count
 end
 
 """Add P's blocks at signed wavenumber `k` to the four operators (standard, untransposed storage).

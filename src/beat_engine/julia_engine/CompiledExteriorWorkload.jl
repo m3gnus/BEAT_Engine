@@ -105,3 +105,63 @@ function precompile_exterior_transducer_workload()
         end
     end
 end
+
+# The static near correction on (docs/near-correction-static.md). A thin slab, two
+# 80 mm squares 2 mm apart on a 3 x 3 grid joined by rim strips, puts tier 1 pairs
+# (facing walls, rim slivers) and band pairs in P (compiled_metal_worker_tests.jl checks
+# both), so the plan, moment build, contraction and every CPU scatter are in the image;
+# both exterior assemblies, both precisions.
+near_correction_workload_options() = Dict{String,Any}("near_correction_enabled" => true,
+    "near_correction_scheme" => "static")
+
+function workload_thin_slab_mesh(; n=3, side=0.08, gap=0.002)
+    index = Dict{NTuple{3,Int},Int}()
+    vertices = NTuple{3,Float64}[]
+    point(i, j, k) = get!(index, (i, j, k)) do
+        push!(vertices, (side * i / n, side * j / n, gap * k))
+        length(vertices)
+    end
+    faces = NTuple{3,Int}[]
+    quad!(a, b, c, d) = push!(faces, (a, b, c), (a, c, d))
+    for i in 0:(n - 1), j in 0:(n - 1)
+        quad!(point(i, j, 1), point(i + 1, j, 1), point(i + 1, j + 1, 1), point(i, j + 1, 1))
+        quad!(point(i, j, 0), point(i, j + 1, 0), point(i + 1, j + 1, 0), point(i + 1, j, 0))
+    end
+    for i in 0:(n - 1)
+        quad!(point(i, 0, 0), point(i + 1, 0, 0), point(i + 1, 0, 1), point(i, 0, 1))
+        quad!(point(i, n, 0), point(i, n, 1), point(i + 1, n, 1), point(i + 1, n, 0))
+        quad!(point(0, i, 0), point(0, i, 1), point(0, i + 1, 1), point(0, i + 1, 0))
+        quad!(point(n, i, 0), point(n, i + 1, 0), point(n, i + 1, 1), point(n, i, 1))
+    end
+    io = IOBuffer()
+    print(io, WORKLOAD_HEAD, "\$Nodes\n", length(vertices), "\n")
+    for (i, v) in enumerate(vertices)
+        println(io, i, " ", join(v, " "))
+    end
+    print(io, "\$EndNodes\n\$Elements\n", length(faces), "\n")
+    for (i, f) in enumerate(faces)
+        println(io, i, " 2 2 2 2 ", join(f, " "))
+    end
+    print(io, "\$EndElements\n")
+    return String(take!(io))
+end
+
+function precompile_near_correction_workload()
+    mktempdir() do directory
+        path = joinpath(directory, "slab.msh")
+        write(path, workload_thin_slab_mesh())
+        for precision in ("float32", "float64"), assembly in ("direct_system", "operator_matrices")
+            redirect_stdout(devnull) do
+                try
+                    request = workload_request(path, "off")
+                    request["frequencies_hz"] = [1000.0, 2000.0]
+                    merge!(request["solver_options"], near_correction_workload_options(),
+                        Dict("precision" => precision, "burton_miller_assembly" => assembly))
+                    solve_request(JSON.parse(JSON.json(request)); event_mode=true)
+                catch exception
+                    @warn "BEAT compiled near-correction workload failed" precision assembly exception=(exception, catch_backtrace())
+                end
+            end
+        end
+    end
+end

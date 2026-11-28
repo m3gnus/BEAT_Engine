@@ -38,10 +38,14 @@ function metal_routes(mesh, p1, dp0, k, rule, mode, plan, singular, identity, q;
         fused = (Array(system.matrix), Array(system.rhs))
         B.release_metal_burton_miller_system!(system)
         combined = nothing
+        prepared = (device_cache=cache, device_singular_cache=device_singular, singular_cache=singular,
+            symmetry_mode=mode, identity_p1_p1=identity[1], identity_p1_dp0=identity[2], p1=p1, dp0=dp0)
+        # Ground has no combined kernels: the coupled route takes the four operators above
+        # (metal_compiled_near_correction_tests.jl checks that fallback end to end).
+        mode == :ground && @test B.metal_coupled_combined_support_reason(prepared, eltype(eltype(mesh.vertices))) ==
+            "unsupported coupled symmetry mode"
         # The combined coupled assembly takes no large-panel plan (the BEM half of a coupled solve).
         if large_panels === nothing && mode in (:off, :x, :xy)
-            prepared = (device_cache=cache, device_singular_cache=device_singular, singular_cache=singular,
-                symmetry_mode=mode, identity_p1_p1=identity[1], identity_p1_dp0=identity[2], p1=p1, dp0=dp0)
             result = B.assemble_coupled_burton_miller_metal(mesh, prepared, k)
             combined = (Array(result.a), Array(result.c))
             B.release_metal_coupled_burton_miller!(result)
@@ -207,6 +211,24 @@ end
     withenv("BLAB_METAL_ASSEMBLY_MODE" => "host_staged") do
         @test occursin("host-staged", message(() -> B.build_metal_regular_assembly_cache(mesh, p1, dp0, rule;
             singular_order=4, near_static=plan)))
+    end
+    # Both Metal routes refuse a device singular cache without the host cache it came from.
+    planned = B.build_metal_regular_assembly_cache(mesh, p1, dp0, rule; singular_order=4, near_static=plan)
+    device_singular = B.build_metal_singular_correction_cache(
+        near_correction_static_filter_singular_cache(build_singular_correction_cache(mesh, 4), plan))
+    try
+        @test occursin("pass the host singular cache", message(() -> assemble_regular_galerkin_operators(
+            mesh, p1, dp0, k, rule; backend=:metal, skip_singular=false, singular_order=4, device_cache=planned,
+            device_singular_cache=device_singular)))
+        identity = (assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :p1),
+                    assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :dp0))
+        @test occursin("pass the host singular cache", message(() -> B.assemble_burton_miller_neumann_system_metal(
+            mesh, p1, dp0, ones(ComplexF32, dp0.global_dof_count, 1), k, rule; device_cache=planned,
+            device_singular_cache=device_singular, identity_p1_p1=identity[1], identity_p1_dp0=identity[2],
+            singular_order=4)))
+    finally
+        B.release_metal_singular_correction_cache!(device_singular)
+        B.release_metal_regular_assembly_cache!(planned)
     end
     # A Metal cache built without the plan cannot take one.
     bare = B.build_metal_regular_assembly_cache(mesh, p1, dp0, rule; singular_order=4)

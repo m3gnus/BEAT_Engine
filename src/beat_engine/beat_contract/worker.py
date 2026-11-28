@@ -183,9 +183,10 @@ def negotiate_submission(info: dict, request: dict, operation: str) -> dict:
         if options.get("near_correction_enabled") is True:
             scheme = str(options.get("near_correction_scheme", "static")).lower()
             bem_backend = str(options.get("bem_backend", "cpu")).lower()
+            # The worker's own wording (BeatEngineCompiledDriver.jl, solve_interior_request).
             _require(
                 kind != "interior_fem",
-                "the near correction applies to BEM surfaces; interior FEM solves have none. Turn it off.",
+                "The near correction applies to BEM surfaces, and an interior FEM solve has none. Turn it off.",
             )
             _require(
                 scheme in info.get("near_correction_schemes", {}).get(bem_backend, []),

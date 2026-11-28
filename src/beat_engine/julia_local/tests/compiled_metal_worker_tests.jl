@@ -113,6 +113,28 @@ end
     end
 end
 
+@testset "near-correction precompile workload selects both tiers" begin
+    # The package image only holds the near-on call graph if the workload's slab puts pairs
+    # of every kind the routes handle in P (CPU backend: no device needed).
+    bundle = BeatEngineCompiledMetalBundle
+    mktempdir() do directory
+        path = joinpath(directory, "slab.msh")
+        write(path, bundle.workload_thin_slab_mesh())
+        request = bundle.workload_request(path, "off")
+        merge!(request["solver_options"], bundle.near_correction_workload_options())
+        result = mktemp() do _, io
+            redirect_stdout(io) do
+                bundle.solve_request(JSON.parse(JSON.json(request)); event_mode=true)
+            end
+            flush(io); seekstart(io)
+            only([JSON.parse(line)["result"] for line in eachline(io) if occursin("\"result\"", line)])
+        end
+        pairs = result["diagnostics"]["near_correction"]["pairs"]
+        @test pairs["tier1_regular"] > 0 && pairs["tier1_singular"] > 0
+        @test pairs["band_regular"] + pairs["band_singular"] > 0
+    end
+end
+
 @testset "compiled Metal worker uses its bundle" begin
     # Load the actual entry point in a fresh process without preloading the
     # bundle. EOF lets its worker loop finish before checking the dispatch.

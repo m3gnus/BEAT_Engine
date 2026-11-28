@@ -19,24 +19,9 @@ end
 const V3 = SVector{3,Float64}
 include(joinpath(@__DIR__, "near_correction_static_helpers.jl"))
 
-"""A mesh as a Gmsh 2.2 file (physical tag 1), for the compiled requests below."""
-function msh_file(mesh)
-    path = tempname() * ".msh"
-    open(path, "w") do io
-        println(io, "\$MeshFormat\n2.2 0 8\n\$EndMeshFormat\n\$Nodes\n", length(mesh.vertices))
-        for (i, v) in enumerate(mesh.vertices)
-            println(io, i, " ", v[1], " ", v[2], " ", v[3])
-        end
-        println(io, "\$EndNodes\n\$Elements\n", length(mesh.faces))
-        for (i, f) in enumerate(mesh.faces)
-            println(io, i, " 2 2 1 1 ", f[1], " ", f[2], " ", f[3])
-        end
-        println(io, "\$EndElements")
-    end
-    return path
-end
-const SLAB_MSH = msh_file(slab_mesh(n=3))
-const PAIRS_MSH = msh_file(large_panel_pairs_mesh())
+"""The meshes as Gmsh 2.2 files (physical tag 1), for the compiled requests below."""
+const SLAB_MSH = slab_msh_file(slab_mesh(n=3))
+const PAIRS_MSH = slab_msh_file(large_panel_pairs_mesh())
 
 """The example request on a mesh: the thin slab (P holds tier 1 and band pairs), the
 short-reach pairs on large panels (`large_panel_pairs_mesh`), or the two tetrahedra of
@@ -118,6 +103,18 @@ end
     p_direct, p_operators, p_off = (decoded(r, "bem_boundary_pressure") for r in (direct, operators, off))
     @test norm(p_direct - p_operators) / norm(p_operators) < 1e-10
     @test norm(p_direct - p_off) / norm(p_off) > 1e-6
+end
+
+@testset "compiled static near correction: readiness" begin
+    # A worker that has not loaded Metal advertises the scheme on CPU only, so negotiation refuses a
+    # Metal request with the correction on instead of the solve failing (Metal: metal_compiled_*).
+    schemes = worker_ready_announcement()["near_correction_schemes"]
+    @test schemes["cpu"] == ["static"]
+    @test schemes["metal"] == (BeatEngineCore.METAL_MODULE === nothing ? [] : ["static"])
+    withenv("BLAB_METAL_REGULAR_KERNEL_MODE" => "not_a_mode") do
+        bad = worker_ready_announcement()["near_correction_schemes"]
+        @test bad["cpu"] == ["static"] && bad["metal"] == []
+    end
 end
 
 @testset "compiled static near correction: refusals" begin

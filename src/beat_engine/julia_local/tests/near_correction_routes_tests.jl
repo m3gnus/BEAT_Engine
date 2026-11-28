@@ -252,6 +252,40 @@ end
     end
 end
 
+@testset "static near correction: contracted blocks reuse the plan's buffers" begin
+    mesh = case_mesh(:off)
+    p1, dp0 = B.build_p1_space(mesh), B.build_dp0_space(mesh)
+    k = 2pi * 800 / 343
+    plan = B.build_near_correction_static_plan(mesh, :off; k_max=k)
+    count = length(plan.moments.selection.pairs)
+    zero_operators() = (single_layer=zeros(ComplexF64, p1.global_dof_count, dp0.global_dof_count),
+        double_layer=zeros(ComplexF64, p1.global_dof_count, p1.global_dof_count),
+        adjoint_double_layer=zeros(ComplexF64, p1.global_dof_count, dp0.global_dof_count),
+        hypersingular=zeros(ComplexF64, p1.global_dof_count, p1.global_dof_count))
+    first = zero_operators()
+    @test B.near_correction_static_add_operators!(first, plan, p1, dp0, k) == count
+    @test length(plan.block_buffers) == 1
+    buffer = only(plan.block_buffers)
+    # The next frequency contracts into the same buffer, and the same k gives the same blocks.
+    second = zero_operators()
+    B.near_correction_static_add_operators!(second, plan, p1, dp0, k)
+    @test only(plan.block_buffers) === buffer
+    @test all(a == b for (a, b) in zip(operator_tuple(first), operator_tuple(second)))
+    @test (@allocated B.near_correction_static_add_operators!(second, plan, p1, dp0, 0.5k)) < sizeof(buffer) / 4
+    # Concurrent callers (a sweep pipeline's producer and the sweep) take a buffer each.
+    results = fetch.([Threads.@spawn begin
+        out = zero_operators()
+        for _ in 1:20
+            B.near_correction_static_add_operators!(out, plan, p1, dp0, k)
+        end
+        out
+    end for _ in 1:4])
+    for out in results
+        @test all(a ≈ 20 .* b for (a, b) in zip(operator_tuple(out), operator_tuple(first)))
+    end
+    @test 1 <= length(plan.block_buffers) <= 2
+end
+
 @testset "static near correction: refusals name the remedy" begin
     mesh = case_mesh(:off)
     p1, dp0 = B.build_p1_space(mesh), B.build_dp0_space(mesh)

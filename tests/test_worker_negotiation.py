@@ -472,3 +472,24 @@ def test_rejects_malformed_near_correction_announcements(ready, capabilities):
     ready["near_correction_schemes"] = capabilities
     with pytest.raises(WorkerCompatibilityError, match="near_correction_schemes"):
         validate_worker_ready(ready)
+
+
+def test_near_correction_on_metal_follows_the_advertised_modes(ready, payload):
+    # A Metal worker whose BLAB_METAL_* modes skip the exclusion bitmap advertises no scheme on
+    # Metal; the request is refused before submission, while CPU still negotiates.
+    ready["backends"]["metal"] = {"available": True}
+    ready["near_correction_schemes"] = {"cpu": ["static"], "metal": []}
+    payload["solver_options"].update(near_correction_enabled=True, bem_backend="metal")
+    with pytest.raises(WorkerCompatibilityError, match="unavailable on 'metal'"):
+        negotiate_submission(ready, payload, "solve")
+    payload["solver_options"]["bem_backend"] = "cpu"
+    negotiate_submission(ready, payload, "solve")
+
+
+def test_interior_near_correction_is_refused_before_submission_in_the_workers_words(ready, payload):
+    payload["compiled_system"]["regions"][0]["kind"] = "bounded_air"
+    payload["solver_options"]["near_correction_enabled"] = True
+    with pytest.raises(WorkerCompatibilityError, match="an interior FEM solve has none"):
+        negotiate_submission(ready, payload, "solve")
+    driver = CONTRACT.parent / "julia_local" / "BeatEngineCompiledDriver.jl"
+    assert "an interior FEM solve has none. Turn it off." in driver.read_text(encoding="utf-8")

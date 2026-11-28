@@ -69,3 +69,20 @@ function large_panel_pairs_mesh(; h=0.05, plane=1)
     face!(edge, edge + h * ez, edge + h * ez / 2 + sqrt(3) / 2 * h * (cosd(4) * along + sind(4) * normal))
     return BoundaryMesh(vertices, faces, fill(1, length(faces)))
 end
+
+"""Write `mesh` as a Gmsh 2.2 file (every face in physical group 1) and return its path."""
+function slab_msh_file(mesh)
+    path = tempname() * ".msh"
+    open(path, "w") do io
+        println(io, "\$MeshFormat\n2.2 0 8\n\$EndMeshFormat\n\$Nodes\n", length(mesh.vertices))
+        for (i, v) in enumerate(mesh.vertices)
+            println(io, i, " ", v[1], " ", v[2], " ", v[3])
+        end
+        println(io, "\$EndNodes\n\$Elements\n", length(mesh.faces))
+        for (i, f) in enumerate(mesh.faces)
+            println(io, i, " 2 2 1 1 ", f[1], " ", f[2], " ", f[3])
+        end
+        println(io, "\$EndElements")
+    end
+    return path
+end

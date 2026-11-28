@@ -4344,7 +4344,23 @@ function worker_ready_announcement()
     ready["compiled_worker"] = COMPILED_WORKER_LOAD[]
     ready["worker_cleanup_policies"] = ["aggressive", "cuda_reuse"]
     push!(ready["operations"], "reclaim")
+    # A backend this process cannot run the static scheme on (CUDA, ROCm, Metal not loaded, or
+    # Metal modes set by BLAB_METAL_* that skip the exclusion bitmap) advertises no scheme, so
+    # negotiation refuses the request before submission instead of the solve failing.
+    ready["near_correction_schemes"] = Dict{String,Any}(
+        backend => [scheme for scheme in schemes if scheme != "static" || _near_static_runs_on(backend)]
+        for (backend, schemes) in ready["near_correction_schemes"]
+    )
     return ready
+end
+
+# An unrecognised BLAB_METAL_* value fails the Metal solve that reads it; here it only withdraws the scheme.
+function _near_static_runs_on(backend)
+    try
+        return BeatEngineCore.near_correction_static_backend_refusal(Symbol(backend)) === nothing
+    catch
+        return false
+    end
 end
 
 function run_worker()
