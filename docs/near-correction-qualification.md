@@ -32,7 +32,7 @@ As frozen on 27 Nov, with the owner's amendments of 28 Nov (three rounds):
   must be at most 1.1 times Metal-BEM's on the same mesh. (No Q4 case needs
   it.)
 - **G-routes Metal, seventh round, decided after its result and changing its
-  verdict:** Metal against CPU operators within 2e-5 (frozen at 1e-6), BEAT's
+  verdict:** Metal against CPU Float32 operators within 2e-5 (frozen at 1e-6), BEAT's
   existing Metal route unit-test tolerance.
 - **Tubes (Q1), fourth round, decided after Q1's result and changing its
   verdict:** the analytic gate is judged against Metal-BEM on the same mesh,
@@ -254,9 +254,10 @@ investigated separately.
 - The Metal route unit tests hold Metal to the CPU at 2e-5; the frozen C4 gate
   is 1e-6.
 - **Seventh amendment (owner, 29 Nov, after this result and the correction-off
-  run):** Metal against CPU is judged at 2e-5, the tolerance BEAT's Metal route
+  run):** Metal against CPU Float32 is judged at 2e-5, the tolerance BEAT's Metal route
   unit tests already use. It turns G-routes Metal from fail to pass; with the
-  correction off Metal also stays within 2e-5 (1.37e-5).
+  correction off Metal also stays within 2e-5 of CPU Float32 (1.37e-5), though
+  not of CPU Float64 on the baffle half (D, K' 2.1-2.35e-5).
 
 
 ## Not run
