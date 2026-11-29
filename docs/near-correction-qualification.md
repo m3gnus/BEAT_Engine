@@ -1,13 +1,8 @@
 # Static near correction: qualification record (C4)
 
-Status: **stopped at G-routes on Metal.** Every case gate passes as the owner
-amended them: Q0, Q1 (fourth amendment), Q2 (sixth: mode check dropped),
-Q3, Q4, Q5 (third), Q6, Q7 and Q8, plus G-phasor and G-near. G-routes passes
-on the CPU (1e-12) but not on Metal: Metal's operators differ from the CPU's
-Float32 operators by up to 1.0e-5 against the frozen 1e-6. G-speed was not
-run: it waits for an idle machine (the owner, 29 Nov: timing taken while the
-computer is in use would be invalid). With the correction off, Metal misses
-1e-6 by as much or more, so the G-routes miss predates this change. This record is the
+Status: **every gate passes as the owner amended them, except G-speed, which
+waits for an idle machine.** Q0-Q8, G-phasor, G-near and G-routes (CPU at
+1e-12; Metal at 2e-5 under the seventh amendment) pass. This record is the
 evidence for the decision. The raw results and the
 harness are kept with the project's qualification records, outside this
 repository; the numbers here are copied from them.
@@ -36,6 +31,9 @@ As frozen on 27 Nov, with the owner's amendments of 28 Nov (three rounds):
   fixed energy limit is missed, BEAT's energy error with the correction on
   must be at most 1.1 times Metal-BEM's on the same mesh. (No Q4 case needs
   it.)
+- **G-routes Metal, seventh round, decided after its result and changing its
+  verdict:** Metal against CPU operators within 2e-5 (frozen at 1e-6), BEAT's
+  existing Metal route unit-test tolerance.
 - **Tubes (Q1), fourth round, decided after Q1's result and changing its
   verdict:** the analytic gate is judged against Metal-BEM on the same mesh,
   Re z_L within 2% for ka <= 0.3 above the Re Zii floor (below it, G-small's
@@ -234,7 +232,7 @@ investigated separately.
 | G-near, tubes (t/a = 0.01), thin-walled horn, thin baffle: tier 1 within 1e-6 of a converged reference | at most 9.1e-9 (150 sampled pairs per tier and k) | yes |
 | G-near, band within 1e-4 | at most 7.5e-5 (thin-walled horn) | yes |
 | G-routes, CPU routes against each other (Float64), tube quarter and baffle half | at most 6.6e-15 | yes |
-| **G-routes, Metal against CPU Float32 operators, within 1e-6** | **H, fused LHS and combined A up to 1.0e-5; S, D up to 1.3e-6; K', RHS and C below 1e-6** | **no** |
+| G-routes, Metal against CPU Float32 operators, within 2e-5 (seventh round; frozen at 1e-6) | H, fused LHS and combined A up to 1.0e-5; S, D up to 1.3e-6; K', RHS and C below 1e-6 | yes (no at 1e-6) |
 
 - On H, Metal is 1.4e-6 (tube quarter) and 1.3e-6 (baffle half) from the CPU
   Float64 operators. CPU Float32 against Float64 was not measured; by the
@@ -255,7 +253,10 @@ investigated separately.
   2.1-2.3e-5 off, 2.4-3.4e-6 on.
 - The Metal route unit tests hold Metal to the CPU at 2e-5; the frozen C4 gate
   is 1e-6.
-- The gate is not widened here; the owner decides.
+- **Seventh amendment (owner, 29 Nov, after this result and the correction-off
+  run):** Metal against CPU is judged at 2e-5, the tolerance BEAT's Metal route
+  unit tests already use. It turns G-routes Metal from fail to pass; with the
+  correction off Metal also stays within 2e-5 (1.37e-5).
 
 
 ## Not run
