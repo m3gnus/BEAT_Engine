@@ -227,7 +227,7 @@ investigated separately.
   analytic box dimensions) or the coupled solve is the cause is not settled
   here; it is a separate investigation.
 
-## G-near and G-routes (at `2612da1`)
+## G-near and G-routes (code as at `2612da1`; the correction-off run at `23ad84b`, docs only since)
 
 | Gate | Result | Pass |
 |---|---|---|
@@ -249,8 +249,10 @@ investigated separately.
   bit-identical to the pin by G-noreg-off): Metal against CPU Float32 is 1.37e-5 on H,
   the fused LHS and combined A on the tube quarter (on: 1.02e-5) and 6.2-6.3e-6
   on the baffle half (on: 6.1-6.2e-6); S and D 1.1-3.5e-6 (on: 1.1-1.3e-6). The
-  1e-6 miss is a Float32 property of the base Metal and CPU kernels that
-  predates the correction, which slightly reduces it.
+  1e-6 miss is consistent with Float32 rounding in the base Metal and CPU
+  kernels and predates the correction, which slightly reduces it. Against CPU
+  Float64 the correction helps more on the baffle half: D and K' are
+  2.1-2.3e-5 off, 2.4-3.4e-6 on.
 - The Metal route unit tests hold Metal to the CPU at 2e-5; the frozen C4 gate
   is 1e-6.
 - The gate is not widened here; the owner decides.
