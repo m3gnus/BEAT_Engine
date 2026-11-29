@@ -5,9 +5,9 @@ amended them: Q0, Q1 (fourth amendment), Q2 (sixth: mode check dropped),
 Q3, Q4, Q5 (third), Q6, Q7 and Q8, plus G-phasor and G-near. G-routes passes
 on the CPU (1e-12) but not on Metal: Metal's operators differ from the CPU's
 Float32 operators by up to 1.0e-5 against the frozen 1e-6. G-speed was not
-run: the frozen stop rule covers analytic and energy gates only, and G-speed
-was held by the coordinator's instruction to apply it to every gate, pending
-the owner's decision on G-routes. This record is the
+run: it waits for an idle machine (the owner, 29 Nov: timing taken while the
+computer is in use would be invalid). With the correction off, Metal misses
+1e-6 by as much or more, so the G-routes miss predates this change. This record is the
 evidence for the decision. The raw results and the
 harness are kept with the project's qualification records, outside this
 repository; the numbers here are copied from them.
@@ -244,19 +244,21 @@ investigated separately.
   Float64 (1.2-3.4e-6), as expected when both share a Float32 error.
 - Against Float64, Metal misses 1e-6 too (up to 3.4e-6), so the frozen gate
   fails against either reference.
+- **With the correction off the gap is the same or larger** (owner's request,
+  29 Nov; same script and cases): Metal against CPU Float32 is 1.37e-5 on H,
+  the fused LHS and combined A on the tube quarter (on: 1.02e-5) and 6.2-6.3e-6
+  on the baffle half (on: 6.1-6.2e-6); S and D 1.1-3.5e-6 (on: 1.1-1.3e-6). The
+  1e-6 miss is a Float32 property of the base Metal and CPU kernels that
+  predates the correction, which slightly reduces it.
 - The Metal route unit tests hold Metal to the CPU at 2e-5; the frozen C4 gate
-  is 1e-6. Whether Metal meets 1e-6 with the correction off was not measured
-  (the G-routes script runs with it on).
+  is 1e-6.
 - The gate is not widened here; the owner decides.
 
 
 ## Not run
 
-By the stop rule, none of the following ran on this branch:
-
-- G-speed.
-
-Their harness is ready.
+- G-speed: it waits for an idle machine (the owner, 29 Nov). Its harness is
+  ready.
 
 What has run instead:
 
