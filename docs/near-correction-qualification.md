@@ -245,7 +245,8 @@ investigated separately.
 - Against Float64, Metal misses 1e-6 too (up to 3.4e-6), so the frozen gate
   fails against either reference.
 - **With the correction off the gap is the same or larger** (owner's request,
-  29 Nov; same script and cases): Metal against CPU Float32 is 1.37e-5 on H,
+  29 Nov; same script and cases, run at `23ad84b`, whose correction-off path is
+  bit-identical to the pin by G-noreg-off): Metal against CPU Float32 is 1.37e-5 on H,
   the fused LHS and combined A on the tube quarter (on: 1.02e-5) and 6.2-6.3e-6
   on the baffle half (on: 6.1-6.2e-6); S and D 1.1-3.5e-6 (on: 1.1-1.3e-6). The
   1e-6 miss is a Float32 property of the base Metal and CPU kernels that
