@@ -180,11 +180,13 @@ function _beat_cpu_bm_pair_blocks(
 end
 
 # Vectorised regular pairs of one test element, in transposed storage.
+# `first_trial` and `last_trial` bracket the trial sets, a mesh and its reflections,
+# whose left-hand blocks are summed in the scratch before the one write.
 function _beat_cpu_bm_regular_test_simd!(
     lhs, rhs, q_neumann, test_data::BeatCpuElementData{T}, test_quad::BeatCpuRegularQuadratureData{T},
     trial_elements, ssoa::BeatCpuRegularSoA{T},
     k::T, equation::BeatCpuPressureEquation{T,Damped}, scratch::BeatCpuRegularScratch{T}, skip_adjacent::Bool,
-    blocks=1:_BEAT_CPU_REGULAR_BLOCK_SIZE:ssoa.n,
+    blocks=1:_BEAT_CPU_REGULAR_BLOCK_SIZE:ssoa.n, first_trial::Bool=true, last_trial::Bool=true,
 ) where {T<:AbstractFloat,Damped}
     block = _BEAT_CPU_REGULAR_BLOCK_SIZE
     inv4pi = inv(T(4) * T(pi))
@@ -199,7 +201,8 @@ function _beat_cpu_bm_regular_test_simd!(
         off = j0 - 1
         _beat_cpu_block_jacobians!(jac, ssoa, test_data.face, area4, off, m, skip_adjacent)
         driven = _beat_cpu_block_driven(q_neumann, dp0_dofs, off, m)
-        fill!(lre, zero(T)); fill!(lim, zero(T)); fill!(rre, zero(T)); fill!(rim, zero(T))
+        first_trial && (fill!(lre, zero(T)); fill!(lim, zero(T)))
+        fill!(rre, zero(T)); fill!(rim, zero(T))
         for tq in eachindex(test_quad.weights)
             fill!(are, zero(T)); fill!(aim, zero(T)); fill!(rsr, zero(T)); fill!(rsi, zero(T))
             for sq in eachindex(ssoa.weights)
@@ -248,7 +251,7 @@ function _beat_cpu_bm_regular_test_simd!(
             rhs, q_neumann, rre, rim, lre, lim, jac, dp0_dofs, test_data.p1_dofs, off, m,
         )
         skip_adjacent && _beat_cpu_clear_touching!(lre, lim, ssoa.at_vertex, test_data.face, off, m)
-        _beat_cpu_scatter_block!(lhs, ssoa.scatter[off ÷ block + 1], lre, lim, test_data.p1_dofs)
+        last_trial && _beat_cpu_scatter_block!(lhs, ssoa.scatter[off ÷ block + 1], lre, lim, test_data.p1_dofs)
     end
     return nothing
 end

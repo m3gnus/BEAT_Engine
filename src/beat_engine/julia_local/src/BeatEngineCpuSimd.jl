@@ -285,14 +285,10 @@ struct BeatCpuRegularScratch{T}
     td::Vector{T}
     wgr::Vector{T}
     wgi::Vector{T}
-    # Block lists of one test element; see BeatEngineCpuFarPairs.jl.
-    near_blocks::Vector{Int}
-    far_blocks::Vector{Int}
 end
-_beat_cpu_block_lists(scratch::BeatCpuRegularScratch) = (scratch.near_blocks, scratch.far_blocks)
 BeatCpuRegularScratch{T}(b::Int) where {T} = BeatCpuRegularScratch{T}(zeros(T, b), zeros(T, b), zeros(T, b, 3), zeros(T, b, 3),
     zeros(T, b), zeros(T, b), zeros(T, b), zeros(T, b), zeros(T, b, 9), zeros(T, b, 9), zeros(T, b, 3), zeros(T, b, 3),
-    zeros(T, b), zeros(T, b), zeros(T, b), zeros(T, b), zeros(T, b), Int[], Int[])
+    zeros(T, b), zeros(T, b), zeros(T, b), zeros(T, b), zeros(T, b))
 
 # One test point against trial point `sq` of a block: the weighted Green's
 # function, 1/r and the trial normal derivative of r, into the scratch. This and
@@ -325,11 +321,13 @@ BeatCpuRegularScratch{T}(b::Int) where {T} = BeatCpuRegularScratch{T}(zeros(T, b
     return nothing
 end
 
+# `first_trial` and `last_trial` bracket the trial sets, a mesh and its reflections,
+# whose left-hand blocks are summed in the scratch before the one write.
 function _beat_cpu_bm_regular_test_simd!(
     lhs, rhs, q_neumann, test_data::BeatCpuElementData{T}, test_quad::BeatCpuRegularQuadratureData{T},
     trial_elements, ssoa::BeatCpuRegularSoA{T},
     k::T, coupling::Complex{T}, scratch::BeatCpuRegularScratch{T}, skip_adjacent::Bool,
-    blocks=1:_BEAT_CPU_REGULAR_BLOCK_SIZE:ssoa.n,
+    blocks=1:_BEAT_CPU_REGULAR_BLOCK_SIZE:ssoa.n, first_trial::Bool=true, last_trial::Bool=true,
 ) where {T<:AbstractFloat}
     block = _BEAT_CPU_REGULAR_BLOCK_SIZE
     n = ssoa.n
@@ -351,7 +349,8 @@ function _beat_cpu_bm_regular_test_simd!(
         end
         # Most panels of a mesh are rigid, and only driven ones reach the right-hand side.
         driven = _beat_cpu_block_driven(q_neumann, ssoa.dp0_dofs, off, m)
-        fill!(lre, zero(T)); fill!(lim, zero(T)); fill!(rre, zero(T)); fill!(rim, zero(T))
+        first_trial && (fill!(lre, zero(T)); fill!(lim, zero(T)))
+        fill!(rre, zero(T)); fill!(rim, zero(T))
         fill!(cre, zero(T)); fill!(cim, zero(T))
         for tq in eachindex(test_quad.weights)
             x1, x2, x3 = test_quad.points[tq]
@@ -425,7 +424,7 @@ function _beat_cpu_bm_regular_test_simd!(
             rhs, q_neumann, rre, rim, lre, lim, jac, ssoa.dp0_dofs, test_data.p1_dofs, off, m,
         )
         skip_adjacent && _beat_cpu_clear_touching!(lre, lim, ssoa.at_vertex, test_data.face, off, m)
-        _beat_cpu_scatter_block!(lhs, ssoa.scatter[off ÷ block + 1], lre, lim, test_data.p1_dofs)
+        last_trial && _beat_cpu_scatter_block!(lhs, ssoa.scatter[off ÷ block + 1], lre, lim, test_data.p1_dofs)
     end
     return nothing
 end
@@ -618,18 +617,10 @@ end
 
 function _beat_cpu_regular_simd_pass!(
     apply_test!, elements::Vector{BeatCpuElementData{T}}, regular_quadrature,
-    indices, color_groups, threaded_enabled::Bool, image_transforms, cpu_cache, scratch, far=nothing,
+    indices, color_groups, threaded_enabled::Bool, image_transforms, cpu_cache, scratch,
 ) where {T<:AbstractFloat}
-    if far !== nothing
-        trial = BeatCpuFarTrial(far, elements, regular_quadrature, far.quadrature)
-        _beat_cpu_regular_simd_groups!(color_groups, scratch, threaded_enabled) do test_index, work
-            _beat_cpu_apply_far_trial!(
-                apply_test!, far, trial, test_index, elements[test_index], regular_quadrature[test_index], work, true,
-            )
-        end
-    end
-    soa = far === nothing ? BeatCpuRegularSoA(elements, regular_quadrature, indices) : trial.near
-    far === nothing && _beat_cpu_regular_simd_groups!(color_groups, scratch, threaded_enabled) do test_index, work
+    soa = BeatCpuRegularSoA(elements, regular_quadrature, indices)
+    _beat_cpu_regular_simd_groups!(color_groups, scratch, threaded_enabled) do test_index, work
         apply_test!(elements[test_index], regular_quadrature[test_index], elements, soa, work, true)
     end
     for (transform_index, transform) in enumerate(image_transforms)
@@ -637,16 +628,6 @@ function _beat_cpu_regular_simd_pass!(
             _beat_cpu_reflect_element_data(elements, transform) : cpu_cache.image_elements[transform_index]
         image_quadrature = cpu_cache === nothing ?
             _beat_cpu_reflect_regular_quadrature_data(regular_quadrature, transform) : cpu_cache.image_quadrature[transform_index]
-        if far !== nothing
-            coarse = _beat_cpu_reflect_regular_quadrature_data(far.quadrature, transform)
-            image_trial = BeatCpuFarTrial(far, image_elements, image_quadrature, coarse; tables=soa)
-            _beat_cpu_regular_simd_groups!(color_groups, scratch, threaded_enabled) do test_index, work
-                _beat_cpu_apply_far_trial!(
-                    apply_test!, far, image_trial, test_index, elements[test_index], regular_quadrature[test_index], work, false,
-                )
-            end
-            continue
-        end
         image_soa = BeatCpuRegularSoA(image_elements, image_quadrature, indices; tables=soa)
         _beat_cpu_regular_simd_groups!(color_groups, scratch, threaded_enabled) do test_index, work
             apply_test!(elements[test_index], regular_quadrature[test_index], image_elements, image_soa, work, false)
@@ -666,11 +647,22 @@ function _beat_cpu_bm_regular_simd_pass!(
     scratch = [BeatCpuRegularScratch{T}(_BEAT_CPU_REGULAR_BLOCK_SIZE)
                for _ in 1:(threaded_enabled ? Threads.nthreads() : 1)]
     _beat_cpu_transpose_square!(lhs)
-    _beat_cpu_regular_simd_pass!(
-        elements, regular_quadrature, indices, groups, threaded_enabled, image_transforms, cpu_cache, scratch, far,
-    ) do test_data, test_quad, trial_elements, soa, work, skip_adjacent, blocks...
+    image_elements = cpu_cache === nothing ?
+        [_beat_cpu_reflect_element_data(elements, transform) for transform in image_transforms] : cpu_cache.image_elements
+    image_quadrature = cpu_cache === nothing ?
+        [_beat_cpu_reflect_regular_quadrature_data(regular_quadrature, transform) for transform in image_transforms] :
+        cpu_cache.image_quadrature
+    sets = _beat_cpu_trial_sets(
+        elements, regular_quadrature, indices, far, image_elements, image_quadrature, image_transforms,
+    )
+    apply_test!(test_data, test_quad, trial_elements, soa, work, skip_adjacent, block_range...) =
         _beat_cpu_bm_regular_test_simd!(
-            lhs, rhs, q_neumann, test_data, test_quad, trial_elements, soa, k, coupling, work, skip_adjacent, blocks...,
+            lhs, rhs, q_neumann, test_data, test_quad, trial_elements, soa, k, coupling, work, skip_adjacent, block_range...,
+        )
+    _beat_cpu_regular_simd_groups!(groups, scratch, threaded_enabled) do test_index, work
+        _beat_cpu_apply_trial_sets!(
+            apply_test!, sets, elements[test_index], regular_quadrature[test_index],
+            far === nothing ? nothing : far.quadrature[test_index], abs(k), work,
         )
     end
     _beat_cpu_transpose_square!(lhs)

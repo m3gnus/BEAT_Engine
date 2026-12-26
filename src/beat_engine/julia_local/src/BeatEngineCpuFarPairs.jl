@@ -128,44 +128,66 @@ function BeatCpuFarBounds(elements::Vector{BeatCpuElementData{T}}, order) where 
     return BeatCpuFarBounds{T}(center, radius, edge)
 end
 
-# First positions of the blocks to integrate with the base and the coarse rule.
-function _beat_cpu_split_blocks!(near::Vector{Int}, far::Vector{Int}, bounds::BeatCpuFarBounds{T}, test_data, k::T) where {T<:AbstractFloat}
-    empty!(near)
-    empty!(far)
+# One trial set: the mesh or a reflection of it, under the base rule and, with
+# far pairs on, the coarse rule. All sets of a pass list their elements in the
+# same order, so they share scatter tables.
+struct BeatCpuTrialSet{T<:AbstractFloat}
+    elements::Vector{BeatCpuElementData{T}}
+    near::BeatCpuRegularSoA{T}
+    far::Union{Nothing,BeatCpuRegularSoA{T}}
+    bounds::Union{Nothing,BeatCpuFarBounds{T}}
+end
+
+"""
+Trial sets for the direct mesh and each reflection. `far` is a BeatCpuFarPairs
+plan, or `nothing` to use the base rule everywhere.
+"""
+function _beat_cpu_trial_sets(elements::Vector{BeatCpuElementData{T}}, quadrature, positions, far, image_elements, image_quadrature, image_transforms) where {T<:AbstractFloat}
+    order = far === nothing ? positions : far.order
+    direct = BeatCpuRegularSoA(elements, quadrature, order)
+    sets = BeatCpuTrialSet{T}[]
+    for i in 0:length(image_transforms)
+        set_elements = i == 0 ? elements : image_elements[i]
+        near = i == 0 ? direct : BeatCpuRegularSoA(set_elements, image_quadrature[i], order; tables=direct)
+        if far === nothing
+            push!(sets, BeatCpuTrialSet{T}(set_elements, near, nothing, nothing))
+        else
+            coarse = i == 0 ? far.quadrature : _beat_cpu_reflect_regular_quadrature_data(far.quadrature, image_transforms[i])
+            push!(sets, BeatCpuTrialSet{T}(
+                set_elements, near, BeatCpuRegularSoA(set_elements, coarse, order; tables=direct),
+                BeatCpuFarBounds(set_elements, order),
+            ))
+        end
+    end
+    return sets
+end
+
+# One test element against every trial set, a block at a time: a block and its
+# reflections fill the same matrix entries, so they are written together.
+function _beat_cpu_apply_trial_sets!(
+    apply_test!, sets::Vector{BeatCpuTrialSet{T}}, test_data::BeatCpuElementData{T}, test_quad, coarse_quad, k::T, work,
+) where {T<:AbstractFloat}
+    block = _BEAT_CPU_REGULAR_BLOCK_SIZE
     center = _beat_cpu_centroid(test_data)
     radius = maximum(norm(v - center) for v in test_data.vertices)
     edge = _beat_cpu_longest_edge(test_data)
-    for b in eachindex(bounds.center)
-        h = max(edge, bounds.edge[b])
-        gap = norm(center - bounds.center[b]) - radius - bounds.radius[b]
-        is_far = gap >= T(_BEAT_CPU_FAR_GAP) * h && k * h <= T(_BEAT_CPU_FAR_KH)
-        push!(is_far ? far : near, (b - 1) * _BEAT_CPU_REGULAR_BLOCK_SIZE + 1)
+    for (b, first_position) in enumerate(1:block:first(sets).near.n)
+        blocks = first_position:block:first_position
+        for (i, set) in enumerate(sets)
+            # Only the direct set can hold elements that touch the test element.
+            direct, last_set = i == 1, i == length(sets)
+            if coarse_quad !== nothing && _beat_cpu_is_far(set.bounds, b, center, radius, edge, k)
+                apply_test!(test_data, coarse_quad, set.elements, set.far, work, direct, blocks, direct, last_set)
+            else
+                apply_test!(test_data, test_quad, set.elements, set.near, work, direct, blocks, direct, last_set)
+            end
+        end
     end
     return nothing
 end
 
-# One trial set, direct or reflected, ready for both rules.
-struct BeatCpuFarTrial{T<:AbstractFloat}
-    elements::Vector{BeatCpuElementData{T}}
-    near::BeatCpuRegularSoA{T}
-    far::BeatCpuRegularSoA{T}
-    bounds::BeatCpuFarBounds{T}
-end
-
-function BeatCpuFarTrial(plan::BeatCpuFarPairs{T}, elements, quadrature, coarse; tables=nothing) where {T<:AbstractFloat}
-    near = BeatCpuRegularSoA(elements, quadrature, plan.order; tables)
-    return BeatCpuFarTrial{T}(
-        elements, near, BeatCpuRegularSoA(elements, coarse, plan.order; tables=near), BeatCpuFarBounds(elements, plan.order),
-    )
-end
-
-function _beat_cpu_apply_far_trial!(
-    apply_test!, plan::BeatCpuFarPairs, trial::BeatCpuFarTrial, test_index, test_data, test_quad, work, skip_adjacent::Bool,
-)
-    near, far = _beat_cpu_block_lists(work)
-    _beat_cpu_split_blocks!(near, far, trial.bounds, test_data, plan.k)
-    isempty(near) || apply_test!(test_data, test_quad, trial.elements, trial.near, work, skip_adjacent, near)
-    # A far block has no touching element: its gap is positive.
-    isempty(far) || apply_test!(test_data, plan.quadrature[test_index], trial.elements, trial.far, work, false, far)
-    return nothing
+@inline function _beat_cpu_is_far(bounds::BeatCpuFarBounds{T}, b::Int, center, radius::T, edge::T, k::T) where {T<:AbstractFloat}
+    h = max(edge, bounds.edge[b])
+    gap = norm(center - bounds.center[b]) - radius - bounds.radius[b]
+    return gap >= T(_BEAT_CPU_FAR_GAP) * h && k * h <= T(_BEAT_CPU_FAR_KH)
 end
