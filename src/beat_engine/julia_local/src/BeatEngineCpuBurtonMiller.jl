@@ -293,11 +293,13 @@ function assemble_burton_miller_neumann_system_cpu(
     regular_kernel::Symbol=:scalar,
     singular_kernel::Symbol=:scalar,
     large_panels=nothing,
+    far_pairs::Bool=false,
 ) where {T<:AbstractFloat}
     large_panels === nothing || !skip_singular || error("Large-panel integration corrects the singular pass; it cannot skip it.")
     _large_panel_require_singular_order(large_panels, singular_order)
     regular_kernel = _beat_cpu_validated_regular_kernel(regular_kernel)
     singular_kernel = _beat_cpu_validated_regular_kernel(singular_kernel)
+    far_pairs && regular_kernel !== :simd && error("Far pairs need the vectorised CPU kernel.")
     k = outgoing_wavenumber(k)
     symmetry_mode = normalized_symmetry_mode(symmetry_mode)
     if cpu_cache !== nothing
@@ -337,10 +339,10 @@ function assemble_burton_miller_neumann_system_cpu(
 
     regular_elapsed = panels_replace_regular ? (@elapsed _beat_cpu_bm_large_panel_regular!(
         lhs, rhs, q_complex, mesh, large_panels, panel_passes, indices, color_groups,
-        threaded_enabled, image_transforms, k, coupling; replace=true,
+        threaded_enabled, image_transforms, k, coupling; replace=true, far_pairs,
     )) : regular_kernel === :simd ? (@elapsed _beat_cpu_bm_regular_simd_pass!(
         lhs, rhs, q_complex, mesh, elements, regular_quadrature, indices, color_groups,
-        threaded_enabled, image_transforms, cpu_cache, k, coupling,
+        threaded_enabled, image_transforms, cpu_cache, k, coupling; far_pairs,
     )) : @elapsed begin
         if threaded_enabled
             for group in color_groups
@@ -495,6 +497,7 @@ function assemble_burton_miller_neumann_system_cpu(
         assembly_mode=:cpu_fused_burton_miller,
         regular_kernel=regular_kernel,
         singular_kernel=singular_kernel,
+        far_pairs=far_pairs,
     )
 end
 

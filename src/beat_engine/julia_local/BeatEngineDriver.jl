@@ -939,6 +939,7 @@ function solve_request_impl(request)
     regular_quadrature_mode = regular_quadrature_mode_from_config(config, beat_backend)
     # Selected here, once per request, and handed to the CPU assembly only.
     cpu_regular_kernel = BeatEngineCore.beat_cpu_regular_kernel()
+    cpu_far_pairs = cpu_regular_kernel === :simd && BeatEngineCore.beat_cpu_far_pairs()
     rule = triangle_rule(FloatType, base_regular_order)
     cpu_field_cache = build_field_evaluation_cache(mesh, rule; symmetry_mode=Symbol(symmetry_mode))
     singular_order = Int(get_value(config, "singular_order", 4))
@@ -1300,6 +1301,7 @@ function solve_request_impl(request)
                         regular_kernel=cpu_regular_kernel,
                         singular_kernel=BeatEngineCore.beat_cpu_singular_kernel(),
                         large_panels=large_panels,
+                        far_pairs=cpu_far_pairs,
                     )
                 assembly_payload = (kind=:fused, system=fused_system, q_columns=fused_q_columns)
             else
@@ -1529,6 +1531,7 @@ function solve_request_impl(request)
                     "regular_quadrature_order" => quadrature_selection.order,
                     large_panel_diagnostics(large_panel_status)...,
                     "cpu_regular_kernel" => beat_backend == :cpu ? String(cpu_regular_kernel) : nothing,
+                    "cpu_far_pairs" => beat_backend == :cpu ? fused_burton_miller && cpu_far_pairs : nothing,
                     "cpu_singular_kernel" => assembly_payload.kind === :fused && beat_backend == :cpu ?
                         String(assembly_payload.system.singular_kernel) : nothing,
                     "cpu_field_kernel" => beat_backend == :cpu ? String(BeatEngineCore.beat_cpu_field_kernel()) : nothing,

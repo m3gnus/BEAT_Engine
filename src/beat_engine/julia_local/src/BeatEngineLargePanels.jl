@@ -211,6 +211,9 @@ struct BeatCpuPanelClass{T<:AbstractFloat}
     image_elements::Vector{Vector{BeatCpuElementData{T}}}
     image_fine::Vector{BeatCpuRegularSoA{T}}
     image_negated_base::Vector{BeatCpuRegularSoA{T}}
+    # Direct and image trials with a coarse rule, when far pairs are on.
+    far::Union{Nothing,BeatCpuFarPairs{T}}
+    far_trials::Vector{BeatCpuFarTrial{T}}
 end
 
 _beat_cpu_negated(quad::BeatCpuRegularQuadratureData) =
@@ -240,7 +243,7 @@ function _beat_cpu_panel_quadrature(mesh::BoundaryMesh{T}, plan::LargePanelPlan{
 end
 
 function _beat_cpu_panel_classes(
-    elements, passes, plan::LargePanelPlan{T}, indices, image_transforms; replace::Bool=false,
+    elements, passes, plan::LargePanelPlan{T}, indices, image_transforms; replace::Bool=false, far_k=nothing,
 ) where {T<:AbstractFloat}
     (; base_quadrature, quadrature) = passes
     reflected_base = passes.image_base_quadrature
@@ -250,11 +253,21 @@ function _beat_cpu_panel_classes(
     for order in orders
         class_indices = [element_index for element_index in indices if plan.panel_orders[element_index] == order]
         class_elements = elements[class_indices]
-        positions = eachindex(class_indices)
+        # Only base-rule elements may use the coarse rule for distant pairs.
+        far = order == 0 && far_k !== nothing ?
+            BeatCpuFarPairs(class_elements, quadrature[class_indices], eachindex(class_indices), far_k) : nothing
+        positions = far === nothing ? eachindex(class_indices) : far.order
         # A replacing pass subtracts nothing, so it leaves the base arrays empty.
         base_positions = replace ? (1:0) : positions
         soa_of(class_elements, source, positions=positions) = BeatCpuRegularSoA(class_elements, source[class_indices], positions)
         image_elements = [_beat_cpu_reflect_element_data(class_elements, transform) for transform in image_transforms]
+        far_trials = far === nothing ? BeatCpuFarTrial{T}[] : [
+            BeatCpuFarTrial(far, class_elements, quadrature[class_indices], far.quadrature);
+            [BeatCpuFarTrial(
+                far, image_elements[i], reflected_fine[i][class_indices],
+                _beat_cpu_reflect_regular_quadrature_data(far.quadrature, transform),
+            ) for (i, transform) in enumerate(image_transforms)]
+        ]
         push!(classes, BeatCpuPanelClass{T}(
             order, class_indices, class_elements,
             soa_of(class_elements, quadrature),
@@ -262,6 +275,7 @@ function _beat_cpu_panel_classes(
             image_elements,
             [soa_of(image_elements[i], reflected_fine[i]) for i in eachindex(image_transforms)],
             [_beat_cpu_negated(soa_of(image_elements[i], reflected_base[i], base_positions)) for i in eachindex(image_transforms)],
+            far, far_trials,
         ))
     end
     return classes
@@ -305,17 +319,29 @@ end
 # writes race-free. `apply_test!` is the regular pass's per-test kernel call.
 function _beat_cpu_panel_regular_pass!(
     apply_test!, elements, passes, plan, indices, image_transforms, color_groups, threaded_enabled::Bool, scratch;
-    replace::Bool=false,
+    replace::Bool=false, far_k=nothing,
 )
     (; base_quadrature, quadrature) = passes
-    classes = _beat_cpu_panel_classes(elements, passes, plan, indices, image_transforms; replace)
+    classes = _beat_cpu_panel_classes(elements, passes, plan, indices, image_transforms; replace, far_k)
     base_class = isempty(classes) ? 0 : (first(classes).order == 0 ? 1 : 0)
+    # The far-pair quadrature is stored per class position.
+    far_positions = zeros(Int, base_class == 0 || classes[base_class].far === nothing ? 0 : length(elements))
+    isempty(far_positions) || (far_positions[classes[base_class].indices] = eachindex(classes[base_class].indices))
     costs = _beat_cpu_panel_regular_costs(passes, plan, indices; replace)
     _beat_cpu_panel_regular_groups!(color_groups, scratch, threaded_enabled, costs) do test_index, work
         test_data = elements[test_index]
         test_large = plan.panel_orders[test_index] != 0
         for (class_index, class) in enumerate(classes)
             !replace && !test_large && class_index == base_class && continue
+            if replace && !test_large && class.far !== nothing
+                position = far_positions[test_index]
+                for (i, trial) in enumerate(class.far_trials)
+                    _beat_cpu_apply_far_trial!(
+                        apply_test!, class.far, trial, position, test_data, quadrature[test_index], work, i == 1,
+                    )
+                end
+                continue
+            end
             apply_test!(test_data, quadrature[test_index], class.elements, class.fine, work, true)
             replace || apply_test!(test_data, base_quadrature[test_index], class.elements, class.negated_base, work, true)
             for image in eachindex(class.image_elements)
@@ -408,7 +434,7 @@ itself. `_beat_cpu_bm_apply_large_panel_singular!` completes either one.
 """
 function _beat_cpu_bm_large_panel_regular!(
     lhs, rhs, q_complex, mesh::BoundaryMesh{T}, plan::LargePanelPlan{T}, passes,
-    indices, color_groups, threaded_enabled::Bool, image_transforms, k::T, coupling::Complex{T}; replace::Bool,
+    indices, color_groups, threaded_enabled::Bool, image_transforms, k::T, coupling::Complex{T}; replace::Bool, far_pairs::Bool=false,
 ) where {T<:AbstractFloat}
     groups = threaded_enabled ? color_groups : _beat_cpu_element_color_groups(mesh, indices)
     scratch = [BeatCpuRegularScratch{T}(_BEAT_CPU_REGULAR_BLOCK_SIZE)
@@ -416,9 +442,10 @@ function _beat_cpu_bm_large_panel_regular!(
     _beat_cpu_transpose_square!(lhs)
     _beat_cpu_panel_regular_pass!(
         passes.elements, passes, plan, indices, image_transforms, groups, threaded_enabled, scratch; replace,
-    ) do test_data, test_quad, trial_elements, soa, work, skip_adjacent
+        far_k=far_pairs && replace ? abs(k) : nothing,
+    ) do test_data, test_quad, trial_elements, soa, work, skip_adjacent, blocks...
         _beat_cpu_bm_regular_test_simd!(
-            lhs, rhs, q_complex, test_data, test_quad, trial_elements, soa, k, coupling, work, skip_adjacent,
+            lhs, rhs, q_complex, test_data, test_quad, trial_elements, soa, k, coupling, work, skip_adjacent, blocks...,
         )
     end
     _beat_cpu_transpose_square!(lhs)
