@@ -84,6 +84,57 @@ end
     return ifelse((q & 2) != 0, -ss, ss), ifelse(((q + 1) & 2) != 0, -cc, cc)
 end
 
+# Where a block's matrix entries go. Neighbouring elements share P1 dofs, so each
+# distinct dof's entries are summed in the block's scratch and written once.
+# Entry `positions[e]` is element + 3 * block * (column - 1), the offset of test
+# row 1 in a `block` by 9 scratch matrix; rows 2 and 3 follow `block` apart.
+struct BeatCpuBlockScatter
+    dofs::Vector{Int}
+    first_entry::Vector{Int}
+    positions::Vector{Int}
+end
+
+function _beat_cpu_block_scatter(p1_dofs::Matrix{Int}, off::Int, m::Int)
+    block = _BEAT_CPU_REGULAR_BLOCK_SIZE
+    entries = sort!([(p1_dofs[off + j, col], j + 3 * block * (col - 1)) for j in 1:m for col in 1:3])
+    dofs = Int[]
+    first_entry = Int[]
+    for (e, (dof, _)) in enumerate(entries)
+        if isempty(dofs) || last(dofs) != dof
+            push!(dofs, dof)
+            push!(first_entry, e)
+        end
+    end
+    push!(first_entry, length(entries) + 1)
+    return BeatCpuBlockScatter(dofs, first_entry, last.(entries))
+end
+
+@inline function _beat_cpu_scatter_block!(
+    matrix, scatter::BeatCpuBlockScatter, re::Matrix{T}, im::Matrix{T}, rows,
+) where {T<:AbstractFloat}
+    block = _BEAT_CPU_REGULAR_BLOCK_SIZE
+    row1, row2, row3 = rows
+    (; dofs, first_entry, positions) = scatter
+    @inbounds for u in eachindex(dofs)
+        re1 = re2 = re3 = im1 = im2 = im3 = zero(T)
+        for e in first_entry[u]:(first_entry[u + 1] - 1)
+            p = positions[e]
+            re1 += re[p]
+            re2 += re[p + block]
+            re3 += re[p + 2 * block]
+            im1 += im[p]
+            im2 += im[p + block]
+            im3 += im[p + 2 * block]
+        end
+        # Transposed storage; see _beat_cpu_transpose_square!.
+        dof = dofs[u]
+        matrix[dof, row1] += Complex{T}(re1, im1)
+        matrix[dof, row2] += Complex{T}(re2, im2)
+        matrix[dof, row3] += Complex{T}(re3, im3)
+    end
+    return nothing
+end
+
 struct BeatCpuRegularSoA{T<:AbstractFloat}
     indices::Vector{Int}
     n::Int
@@ -99,6 +150,26 @@ struct BeatCpuRegularSoA{T<:AbstractFloat}
     dp0_dofs::Vector{Int}
     basis::Vector{SVector{3,T}}
     weights::Vector{T}
+    scatter::Vector{BeatCpuBlockScatter}
+    # Positions of the trial elements at each mesh vertex.
+    at_vertex::Vector{Vector{Int}}
+end
+
+# Jacobians of a block, zero for trial elements that touch the test element.
+@inline function _beat_cpu_block_jacobians!(
+    jac::Vector{T}, ssoa::BeatCpuRegularSoA{T}, face, area4::T, off::Int, m::Int, skip_adjacent::Bool,
+) where {T<:AbstractFloat}
+    @inbounds @simd ivdep for j in 1:m
+        jac[j] = area4 * ssoa.area[off + j]
+    end
+    skip_adjacent || return nothing
+    for vertex in face
+        vertex <= length(ssoa.at_vertex) || continue
+        for position in ssoa.at_vertex[vertex]
+            off < position <= off + m && (jac[position - off] = zero(T))
+        end
+    end
+    return nothing
 end
 
 function BeatCpuRegularSoA(
@@ -133,7 +204,16 @@ function BeatCpuRegularSoA(
             curl[j, 3 * (col - 1) + d] = element.curls[col][d]
         end
     end
-    return BeatCpuRegularSoA{T}(trial_indices, n, px, py, pz, nx, ny, nz, area, curl, p1_dofs, dp0_dofs, basis, weights)
+    block = _BEAT_CPU_REGULAR_BLOCK_SIZE
+    scatter = [_beat_cpu_block_scatter(p1_dofs, off, min(block, n - off)) for off in 0:block:(n - 1)]
+    vertex_count = maximum(index -> maximum(elements[index].face), trial_indices; init=0)
+    at_vertex = [Int[] for _ in 1:vertex_count]
+    for (j, element_index) in enumerate(trial_indices), vertex in elements[element_index].face
+        push!(at_vertex[vertex], j)
+    end
+    return BeatCpuRegularSoA{T}(
+        trial_indices, n, px, py, pz, nx, ny, nz, area, curl, p1_dofs, dp0_dofs, basis, weights, scatter, at_vertex,
+    )
 end
 
 struct BeatCpuRegularScratch{T}
@@ -210,9 +290,8 @@ function _beat_cpu_bm_regular_test_simd!(
     @inbounds for j0 in 1:block:n
         m = min(block, n - j0 + 1)
         off = j0 - 1
-        for j in 1:m
-            adjacent = skip_adjacent && elements_are_adjacent(test_data.face, trial_elements[ssoa.indices[off + j]].face)
-            jac[j] = adjacent ? zero(T) : area4 * ssoa.area[off + j]
+        _beat_cpu_block_jacobians!(jac, ssoa, test_data.face, area4, off, m, skip_adjacent)
+        @simd ivdep for j in 1:m
             kn[j] = k2 * (tnx * snx[off + j] + tny * sny[off + j] + tnz * snz[off + j])
         end
         # Most panels of a mesh are rigid, and only driven ones reach the right-hand side.
@@ -291,10 +370,7 @@ function _beat_cpu_bm_regular_test_simd!(
                 lim[j, idx] = muladd(cp, cr * cim[j] + ci * cre[j], lim[j, idx])
             end
         end
-        # One test row at a time: its right-hand entries are a sum over the
-        # block, written once, and its matrix entries all land in one column
-        # of the transposed storage (see _beat_cpu_transpose_square!).
-        trial_p1 = ssoa.p1_dofs
+        # Each right-hand entry is a sum over the block, written once.
         trial_dp0 = ssoa.dp0_dofs
         for row in 1:3
             grow = test_data.p1_dofs[row]
@@ -306,14 +382,9 @@ function _beat_cpu_bm_regular_test_simd!(
                 end
                 rhs[grow, drive] += total
             end
-            for j in 1:m
-                jac[j] == zero(T) && continue
-                for col in 1:3
-                    idx = row + 3 * (col - 1)
-                    lhs[trial_p1[off + j, col], grow] += Complex{T}(lre[j, idx], lim[j, idx])
-                end
-            end
         end
+        # Touching elements hold zeros here, from their zero Jacobian.
+        _beat_cpu_scatter_block!(lhs, ssoa.scatter[off ÷ block + 1], lre, lim, test_data.p1_dofs)
     end
     return nothing
 end
@@ -355,10 +426,8 @@ function _beat_cpu_accumulate_regular_test_simd!(
     @inbounds for j0 in 1:block:ssoa.n
         m = min(block, ssoa.n - j0 + 1)
         off = j0 - 1
-        for j in 1:m
-            trial_data = trial_elements[ssoa.indices[off + j]]
-            adjacent = skip_adjacent && elements_are_adjacent(test_data.face, trial_data.face)
-            jac[j] = adjacent ? zero(T) : area4 * ssoa.area[off + j]
+        _beat_cpu_block_jacobians!(jac, ssoa, test_data.face, area4, off, m, skip_adjacent)
+        @simd ivdep for j in 1:m
             kn[j] = k2 * (tnx * snx[off + j] + tny * sny[off + j] + tnz * snz[off + j])
         end
         fill!(lre, zero(T)); fill!(lim, zero(T)); fill!(rre, zero(T)); fill!(rim, zero(T))
@@ -442,7 +511,6 @@ function _beat_cpu_accumulate_regular_test_simd!(
                 hbim[j, idx] = cp * cim[j] - kn[j] * hbim[j, idx]
             end
         end
-        trial_p1 = ssoa.p1_dofs
         trial_dp0 = ssoa.dp0_dofs
         for row in 1:3
             grow = test_data.p1_dofs[row]
@@ -451,15 +519,11 @@ function _beat_cpu_accumulate_regular_test_simd!(
                 dp0 = trial_dp0[off + j]
                 single_layer[grow, dp0] += Complex{T}(rre[j, row], rim[j, row])
                 adjoint_double_layer[grow, dp0] += Complex{T}(adjre[j, row], adjim[j, row])
-                for col in 1:3
-                    idx = row + 3 * (col - 1)
-                    gcol = trial_p1[off + j, col]
-                    # Transposed storage; see _beat_cpu_transpose_square!.
-                    double_layer[gcol, grow] += Complex{T}(lre[j, idx], lim[j, idx])
-                    hypersingular[gcol, grow] += Complex{T}(hbre[j, idx], hbim[j, idx])
-                end
             end
         end
+        scatter = ssoa.scatter[off ÷ block + 1]
+        _beat_cpu_scatter_block!(double_layer, scatter, lre, lim, test_data.p1_dofs)
+        _beat_cpu_scatter_block!(hypersingular, scatter, hbre, hbim, test_data.p1_dofs)
     end
     return nothing
 end
