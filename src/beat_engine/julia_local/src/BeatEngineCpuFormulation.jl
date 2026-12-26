@@ -7,8 +7,9 @@
 # The standard equation needs neither hypersingular nor adjoint operator, so it
 # is the cheapest, but it breaks down near the resonances of the enclosed
 # volume. A small imaginary part of k moves those resonances off the real axis,
-# at the price of a slightly damped surface solution; the field is then
-# evaluated at the real k. Burton-Miller has a unique solution at every real
+# at the price of a damped surface solution: sound loses 8.7 shift k L dB over a
+# length L, so 1.3 dB along a 0.3 m horn at 5.5 kHz with the default shift. The
+# field is then evaluated at the real k. Burton-Miller has a unique solution at every real
 # frequency.
 #
 # Every pass takes a `coupling` argument and hands it to the pair kernels
@@ -42,7 +43,9 @@ function _beat_cpu_formulation(formulation::Symbol, k::T, shift::Real) where {T<
     formulation === :burton_miller && return burton_miller_coupling(k)
     formulation === :standard && return BeatCpuPressureEquation{T,false}(zero(T))
     isfinite(shift) && shift > 0 || error("complex_k_shift must be finite and positive; got $shift.")
-    return BeatCpuPressureEquation{T,true}(T(shift) * abs(k))
+    decay = T(shift) * abs(k)
+    isfinite(decay) && decay > 0 || error("complex_k_shift $shift is out of range for $T.")
+    return BeatCpuPressureEquation{T,true}(decay)
 end
 
 @inline _beat_cpu_decay(::BeatCpuPressureEquation{T,false}, r::T) where {T} = one(T)

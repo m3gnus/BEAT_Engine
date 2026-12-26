@@ -1022,8 +1022,18 @@ function exterior_metal_field_output_batch(outputs, points_by_output::Dict{Strin
     return (; point_sets, indices)
 end
 
-# One dictionary per frequency and excitation. Populate the eligible batch on
-# its first output; weighted outputs and unsupported kernels use their own call.
+# Only exterior requests read these, and ignoring one would answer another question.
+function refuse_exterior_bem_options(options)
+    get(options, "complex_k_shift", nothing) === nothing || error("complex_k_shift requires an exterior system.")
+    formulation = BeatEngineCore.beat_cpu_formulation(get(options, "formulation", "burton_miller"))
+    formulation === :burton_miller || error("The $formulation formulation requires an exterior system.")
+    isempty(something(get(options, "boundary_admittance", nothing), ())) ||
+        error("boundary_admittance requires an exterior system.")
+    get(options, "infinite_baffle_boundary_id", nothing) === nothing ||
+        error("infinite_baffle_boundary_id requires an exterior system.")
+    return nothing
+end
+
 """
 Per-element normalised wall admittance and the infinite-baffle aperture from
 the solver options, or `nothing` for either:
@@ -1032,16 +1042,20 @@ the solver options, or `nothing` for either:
   infinite_baffle_boundary_id  the boundary closing the horn's mouth
 
 A positive real admittance absorbs; 1 matches the medium at normal incidence.
+A complex one follows the request's phasor convention. Neither boundary may
+belong to a component, which prescribes the velocity there.
 """
-function exterior_boundary_options(options, tag_by_id, mesh, symmetry_mode, ::Type{T}) where {T}
+function exterior_boundary_options(options, components, tag_by_id, mesh, symmetry_mode, ::Type{T}) where {T}
     tag_of(id) = get(tag_by_id, String(id)) do
         error("Solver options name unknown exterior boundary $(repr(id)).")
     end
+    sources = Set(String(id) for component in components for id in component["boundary_ids"])
     admittance = nothing
     entries = get(options, "boundary_admittance", nothing)
     if entries !== nothing && !isempty(entries)
         admittance = zeros(Complex{T}, length(mesh.faces))
         for (id, raw) in entries
+            String(id) in sources && error("Boundary $(repr(id)) has an admittance and a prescribed velocity.")
             value = raw isa AbstractVector ? Complex{T}(T(raw[1]), T(raw[2])) : Complex{T}(raw)
             isfinite(value) && real(value) >= 0 || error(
                 "Admittance of boundary $(repr(id)) must be finite with a non-negative real part.",
@@ -1051,10 +1065,14 @@ function exterior_boundary_options(options, tag_by_id, mesh, symmetry_mode, ::Ty
     end
     mouth = get(options, "infinite_baffle_boundary_id", nothing)
     mouth === nothing && return (admittance=admittance, aperture=nothing, baffle=nothing)
+    any(component["kind"] == "electrodynamic_transducer" for component in components) &&
+        error("An infinite baffle cannot yet be combined with electrodynamic_transducers.")
     aperture = findall(==(tag_of(mouth)), mesh.physical_tags)
     return (admittance=admittance, aperture=aperture, baffle=validate_baffle_aperture(mesh, aperture, symmetry_mode))
 end
 
+# One dictionary per frequency and excitation. Populate the eligible batch on
+# its first output; weighted outputs and unsupported kernels use their own call.
 function exterior_output_fields!(fields, output_id, points_by_output, mesh, pressure, neumann,
                                  wavenumber, cache, backend, field_batch, metal_field_batch;
                                  cpu_kernel=:scalar, metal_field_points=nothing, boundary_options=nothing)
@@ -1126,7 +1144,10 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     direct_cpu_assembly = backend == :cpu && requested_assembly == "direct_system"
     cpu_regular_kernel = backend == :cpu ? BeatEngineCore.beat_cpu_regular_kernel() : :scalar
     formulation = BeatEngineCore.beat_cpu_formulation(get(options, "formulation", "burton_miller"))
-    complex_k_shift = Float64(get(options, "complex_k_shift", BeatEngineCore.BEAT_CPU_COMPLEX_K_SHIFT))
+    formulation === :complex_k || get(options, "complex_k_shift", nothing) === nothing || error(
+        "complex_k_shift requires the complex_k formulation.",
+    )
+    complex_k_shift = Float64(something(get(options, "complex_k_shift", nothing), BeatEngineCore.BEAT_CPU_COMPLEX_K_SHIFT))
     formulation === :burton_miller || direct_cpu_assembly || error(
         "The $formulation formulation needs the CPU backend with direct_system assembly.",
     )
@@ -1178,7 +1199,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
         FloatType,
     )
     boundary_options = exterior_boundary_options(
-        options, bem_domain.boundary_tag_by_id, mesh, symmetry_mode, FloatType)
+        options, components, bem_domain.boundary_tag_by_id, mesh, symmetry_mode, FloatType)
     boundary_options.admittance === nothing && boundary_options.aperture === nothing || direct_cpu_assembly || error(
         "boundary_admittance and infinite_baffle_boundary_id need the CPU backend with direct_system assembly.",
     )
@@ -1622,10 +1643,9 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 "precision" => precision_name,
                 "bem_backend" => String(backend),
                 "symmetry" => String(symmetry_mode),
-                "formulation" => "exterior_burton_miller_neumann",
+                "formulation" => "exterior_$(formulation)_neumann",
                 "burton_miller_assembly" => assembly_mode,
                 "cpu_regular_kernel" => backend == :cpu ? String(cpu_regular_kernel) : nothing,
-                "formulation" => String(formulation),
                 "infinite_baffle" => boundary_options.aperture !== nothing,
                 "absorbing_walls" => boundary_options.admittance !== nothing,
                 "complex_k_shift" => formulation === :complex_k ? complex_k_shift : nothing,
@@ -2876,6 +2896,7 @@ function solve_request_impl(request; event_mode=false)
                 error("Interface radiation requires finite observation points with shape (point, 3).")
         end
     end
+    isempty(bounded_regions) || refuse_exterior_bem_options(get(request, "solver_options", Dict{String,Any}()))
     isempty(unbounded_regions) && return solve_interior_request(
         request,
         system,

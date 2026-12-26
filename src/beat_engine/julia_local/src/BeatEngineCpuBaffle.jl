@@ -19,7 +19,8 @@ const _BEAT_CPU_BAFFLE_RULE_ORDER = 4
 
 Check that `aperture` is one flat patch with a consistent normal, that the rest
 of the mesh lies behind it, and that the cavity is closed apart from edges on
-symmetry planes. Returns the patch's centre and cavity-inward normal.
+symmetry planes, whose reflections must stay in the aperture's plane. Returns the
+patch's centre and cavity-inward normal, and the distance that counts as on it.
 """
 function validate_baffle_aperture(mesh::BoundaryMesh{T}, aperture, symmetry_mode=:off) where {T<:AbstractFloat}
     isempty(aperture) && error("The baffle aperture has no elements.")
@@ -47,6 +48,11 @@ function validate_baffle_aperture(mesh::BoundaryMesh{T}, aperture, symmetry_mode
         error("Some walls lie in the aperture's plane; the aperture must cover the whole mouth.")
 
     images = collect(symmetry_image_transforms(normalized_mode))
+    for transform in images
+        dot(reflect_normal(transform, normal), normal) > 1 - 1e-5 && abs(dot(reflect_point(transform, center) - center, normal)) <= tolerance || error(
+            "The baffle aperture and its reflections must lie in one plane; it must be perpendicular to every symmetry plane.",
+        )
+    end
     on_plane(a, b) = any(t -> all(v -> norm(reflect_point(t, v) - v) <= tolerance, (mesh.vertices[a], mesh.vertices[b])), images)
     uses = Dict{Tuple{Int,Int},Int}()
     for (a, b, c) in mesh.faces, (first_vertex, last_vertex) in ((a, b), (b, c), (c, a))
@@ -59,16 +65,24 @@ function validate_baffle_aperture(mesh::BoundaryMesh{T}, aperture, symmetry_mode
             "The baffled cavity must be closed with consistent normals; check the edge between vertices $a and $b.",
         )
     end
-    return (center=center, normal=normal)
+    return (center=center, normal=normal, tolerance=tolerance)
 end
 
 # Integral of the single layer over every pair of aperture elements, images included.
 function _beat_cpu_aperture_single_layer(
-    mesh::BoundaryMesh{T}, elements::Vector{BeatCpuElementData{T}}, aperture, k::T, singular_order::Int, image_transforms,
+    mesh::BoundaryMesh{T}, elements::Vector{BeatCpuElementData{T}}, aperture, k::T, singular_order::Int, image_transforms;
+    large_panels=nothing,
 ) where {T<:AbstractFloat}
     equation = BeatCpuPressureEquation{T,false}(zero(T))
     # Four by four points per element: the mouth usually has the largest panels.
-    quadrature = _beat_cpu_element_quadrature(elements[aperture], collapsed_triangle_rule(T, _BEAT_CPU_BAFFLE_RULE_ORDER, _ -> _BEAT_CPU_BAFFLE_RULE_ORDER))
+    # Under a large-panel plan the mouth's largest panel sets both orders.
+    order = _BEAT_CPU_BAFFLE_RULE_ORDER
+    if large_panels !== nothing
+        kh = Float64(k) * maximum(large_panels.rules.max_edges[e] for e in aperture)
+        order = max(order, large_panel_regular_order(kh))
+        singular_order = large_panel_singular_order(kh, singular_order)
+    end
+    quadrature = _beat_cpu_element_quadrature(elements[aperture], collapsed_triangle_rule(T, order, _ -> order))
     count = length(aperture)
     layer = zeros(Complex{T}, count, count)
     position = Dict(element => i for (i, element) in enumerate(aperture))
@@ -129,15 +143,18 @@ end
 """
     evaluate_baffle_field_cpu(points, mesh, aperture, frame, q_neumann, k, cache; kernel=:simd)
 
-Pressure in front of the baffle, `2 V q` over the aperture, and zero behind it.
-`frame` is what `validate_baffle_aperture` returned.
+Pressure in front of the baffle, `2 V q` over the aperture, and zero behind it,
+the horn's inside included. Like every surface field evaluation it uses a fixed
+rule, so points within about a panel of the aperture are inaccurate. `frame` is what `validate_baffle_aperture` returned.
 """
 function evaluate_baffle_field_cpu(points, mesh::BoundaryMesh{T}, aperture, frame, q_neumann, k::T, cache; kernel::Symbol=:simd) where {T<:AbstractFloat}
     source = zeros(Complex{T}, length(mesh.faces))
     source[aperture] .= -2 .* q_neumann[aperture]
     field = evaluate_galerkin_field_cpu(points, mesh, zeros(Complex{T}, length(mesh.vertices)), source, k, cache; kernel)
     for (i, point) in enumerate(points)
-        dot(SVector{3,Float64}(point...) - frame.center, frame.normal) <= 1e-9 || (field[i] = 0)
+        position = SVector{3,Float64}(point...)
+        on_baffle = max(frame.tolerance, 8 * eps(T) * norm(position))
+        dot(position - frame.center, frame.normal) <= on_baffle || (field[i] = 0)
     end
     return field
 end

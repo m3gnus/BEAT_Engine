@@ -45,6 +45,13 @@
     "uniform_normal",
     "rigid_translation"
   ],
+  "exterior_bem_options": {
+    "cpu": [
+      "formulation",
+      "boundary_admittance",
+      "infinite_baffle_boundary_id"
+    ]
+  },
   "coupled_exterior_source_profiles": [
     "uniform_normal",
     "rigid_translation"

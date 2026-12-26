@@ -501,7 +501,7 @@ function assemble_burton_miller_neumann_system_cpu(
     aperture_flux = nothing
     if aperture !== nothing
         aperture_elapsed = @elapsed begin
-            layer = _beat_cpu_aperture_single_layer(mesh, elements, aperture, k, singular_order, image_transforms)
+            layer = _beat_cpu_aperture_single_layer(mesh, elements, aperture, k, singular_order, image_transforms; large_panels)
             aperture_flux, mouth = _beat_cpu_aperture_flux(layer, elements, aperture, p1_count)
             lhs[:, mouth] .-= view(rhs, :, (drive_count + 1):size(rhs, 2)) * view(aperture_flux, :, mouth)
             rhs = rhs[:, 1:drive_count]

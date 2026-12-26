@@ -118,4 +118,78 @@ end
         end
     end
 end
+
+function exterior_option_run(bundle, request)
+    mktemp() do _, output
+        redirect_stdout(output) do
+            bundle.solve_request(request; event_mode=true)
+        end
+        flush(output)
+        seekstart(output)
+        events = bundle.JSON.parse.(readlines(output))
+        result = only(event["result"] for event in events if event["type"] == "result")
+        values = Dict(q["id"] => q["values"] for q in result["quantities"])
+        return result["diagnostics"], values
+    end
+end
+
+# A closed box, normals inward: rigid walls 1, driven floor 2, open top 3.
+function open_box_mesh()
+    corners = [(x, y, z) for z in (0.0, 0.1) for y in (0.0, 0.1) for x in (0.0, 0.1)]
+    quads = [(1, 2, 4, 3, 2), (5, 7, 8, 6, 3), (1, 5, 6, 2, 1), (3, 4, 8, 7, 1), (1, 3, 7, 5, 1), (2, 6, 8, 4, 1)]
+    io = IOBuffer()
+    println(io, "\$MeshFormat\n2.2 0 8\n\$EndMeshFormat\n\$Nodes\n8")
+    foreach(i -> println(io, i, " ", join(corners[i], " ")), 1:8)
+    println(io, "\$EndNodes\n\$Elements\n12")
+    for (i, (a, b, c, d, tag)) in enumerate(quads)
+        println(io, 2i - 1, " 2 2 ", tag, " ", tag, " ", a, " ", b, " ", c)
+        println(io, 2i, " 2 2 ", tag, " ", tag, " ", a, " ", c, " ", d)
+    end
+    println(io, "\$EndElements")
+    return String(take!(io))
+end
+
+@testset "exterior formulation and boundary options reach the solve" begin
+    bundle = RefinementBundle
+    mktempdir() do directory
+        mesh_path = joinpath(directory, "box.msh")
+        write(mesh_path, open_box_mesh())
+        base = bundle.JSON.parse(bundle.JSON.json(bundle.representative_workload_request(mesh_path)))
+        base["frequencies_hz"] = [500.0]
+        base["outputs"] = [output for output in base["outputs"] if output["id"] in ("surface:p", "sphere")]
+        base["solver_options"]["symmetry"] = "off"
+        boundaries = base["compiled_system"]["boundaries"]
+        source = only(b for b in boundaries if b["group"]["tag"] == 2)
+        filter!(b -> b["group"]["tag"] == 2, boundaries)
+        for (id, tag) in (("boundary:wall", 1), ("boundary:top", 3))
+            boundary = deepcopy(source)
+            merge!(boundary, Dict("id" => id, "name" => id, "kind" => "rigid"))
+            boundary["group"]["tag"] = tag
+            push!(boundaries, boundary)
+        end
+        function run(options...)
+            request = deepcopy(base)
+            merge!(request["solver_options"], Dict{String,Any}(options...))
+            return exterior_option_run(bundle, request)
+        end
+        plain, rigid = run()
+        @test plain["formulation"] == "exterior_burton_miller_neumann"
+        @test plain["absorbing_walls"] === false && plain["infinite_baffle"] === false
+        for formulation in ("burton_miller", "standard", "complex_k")
+            diagnostics, lined = run("formulation" => formulation, "boundary_admittance" => Dict("boundary:wall" => [0.5, 0.1]))
+            @test diagnostics["formulation"] == "exterior_$(formulation)_neumann"
+            @test diagnostics["absorbing_walls"] === true
+            @test lined["surface:p"] != rigid["surface:p"]
+            diagnostics, baffled = run("formulation" => formulation, "infinite_baffle_boundary_id" => "boundary:top")
+            @test diagnostics["infinite_baffle"] === true
+            @test baffled["sphere"] != rigid["sphere"]
+        end
+        @test run("formulation" => "complex_k", "complex_k_shift" => 0.02)[1]["complex_k_shift"] == 0.02
+        @test_throws "unknown" run("boundary_admittance" => Dict("boundary:none" => 1.0))
+        @test_throws "prescribed velocity" run("boundary_admittance" => Dict("boundary:source" => 1.0))
+        @test_throws "complex_k formulation" run("complex_k_shift" => 0.02)
+        @test_throws ErrorException run("formulation" => "chief")
+        @test_throws ErrorException run("infinite_baffle_boundary_id" => "boundary:source")
+    end
+end
 end

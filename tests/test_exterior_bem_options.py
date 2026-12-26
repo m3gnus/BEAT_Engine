@@ -1,0 +1,232 @@
+"""Formulations, absorbing walls and infinite baffles through the public client."""
+
+import base64
+import cmath
+import copy
+import json
+import math
+import os
+import struct
+from pathlib import Path
+
+import pytest
+from test_memory_transport import packed
+
+from beat_engine import EngineWorker, engine_paths
+from beat_engine.beat_contract import validate_solve_request
+from beat_engine.beat_contract.worker import WorkerCompatibilityError, negotiate_submission
+
+CONTRACT = Path(__file__).resolve().parents[1] / "src/beat_engine/beat_contract"
+LENGTH, RADIUS, SOUND_SPEED = 0.2, 0.05, 343.0
+OPTIONS = {
+    "formulation": "standard",
+    "boundary_admittance": {"boundary:mouth": 1.0},
+    "infinite_baffle_boundary_id": "boundary:mouth",
+}
+
+
+def quarter_tube(around=4, across=4, along=16):
+    """Closed quarter tube with normals inward: wall 1, piston 2, mouth 3."""
+    vertices, index, faces, tags = [], {}, [], []
+
+    def vertex(point):
+        key = tuple(round(value * 1e7) for value in point)
+        if key not in index:
+            index[key] = len(vertices)
+            vertices.append(point)
+        return index[key]
+
+    def triangle(a, b, c, inward, tag):
+        ids = [vertex(a), vertex(b), vertex(c)]
+        if len(set(ids)) < 3:
+            return
+        u, v = ([q - p for p, q in zip(a, other)] for other in (b, c))
+        normal = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+        if sum(n * i for n, i in zip(normal, inward)) < 0:
+            ids[1], ids[2] = ids[2], ids[1]
+        faces.append(ids)
+        tags.append(tag)
+
+    def at(radius, i, z):
+        angle = math.pi / 2 * i / around
+        x = 0.0 if i == around else radius * math.cos(angle)
+        y = 0.0 if i == 0 else radius * math.sin(angle)
+        return (x, y, z)
+
+    for i in range(1, around + 1):
+        near, far = at(1, i - 1, 0), at(1, i, 0)
+        inward = (-near[0] - far[0], -near[1] - far[1], 0)
+        for n in range(along):
+            z0, z1 = LENGTH * (n / along - 1), LENGTH * ((n + 1) / along - 1)
+            a, b, c, d = at(RADIUS, i - 1, z0), at(RADIUS, i, z0), at(RADIUS, i, z1), at(RADIUS, i - 1, z1)
+            triangle(a, b, c, inward, 1)
+            triangle(a, c, d, inward, 1)
+        for z, direction, tag in ((-LENGTH, 1, 2), (0.0, -1, 3)):
+            for n in range(across):
+                r0, r1 = RADIUS * n / across, RADIUS * (n + 1) / across
+                triangle(at(r0, i - 1, z), at(r1, i - 1, z), at(r1, i, z), (0, 0, direction), tag)
+                triangle(at(r0, i - 1, z), at(r1, i, z), at(r0, i, z), (0, 0, direction), tag)
+    return vertices, faces, tags
+
+
+def tube_request(**options):
+    vertices, faces, tags = quarter_tube()
+    request = json.loads((CONTRACT / "example-exterior-request.json").read_text())
+    system = request["compiled_system"]
+    mesh = system["meshes"][0]
+    mesh.update(
+        file="",
+        scale_to_m=1.0,
+        mesh_data={
+            "schema_version": 1,
+            "points": packed("<f8", [len(vertices), 3], [value for vertex in vertices for value in vertex]),
+            "cells": [
+                {
+                    "type": "triangle",
+                    "connectivity": packed("<i8", [len(faces), 3], [value for face in faces for value in face]),
+                    "physical_tags": packed("<i8", [len(tags)], tags),
+                }
+            ],
+            "physical_names": {"wall": [1, 2], "piston": [2, 2], "mouth": [3, 2]},
+        },
+    )
+    source = system["boundaries"][0]
+    for name, tag in (("wall", 1), ("mouth", 3)):
+        boundary = copy.deepcopy(source)
+        boundary.update(id=f"boundary:{name}", name=name, kind="rigid")
+        boundary["group"]["tag"] = tag
+        system["boundaries"].append(boundary)
+    request["frequencies_hz"] = [330.0]
+    request["outputs"][0]["options"]["points_m"] = [[0, 0, 1.0], [0, 0, -1.0]]
+    request["outputs"] += [
+        {"id": name, "quantity": f"bem_boundary_{name}", "target_ids": [], "options": {}}
+        for name in ("pressure", "neumann")
+    ]
+    request["outputs"][0]["id"] = "field"
+    request["solver_options"].update({"symmetry": "xy", "precision": "float64", **options})
+    return request, (vertices, faces, tags)
+
+
+@pytest.fixture
+def ready():
+    announcement = json.loads((CONTRACT / "worker-v1.json").read_text())
+    announcement["backends"] = {"cpu": {"available": True}, "cuda": {"available": True}}
+    return announcement
+
+
+@pytest.mark.parametrize("name", OPTIONS)
+def test_option_needs_an_advertising_worker(ready, name):
+    request, _ = tube_request(**{name: OPTIONS[name]})
+    negotiate_submission(ready, request, "solve")
+    cuda = copy.deepcopy(request)
+    cuda["solver_options"].update(bem_backend="cuda", precision="float32")
+    with pytest.raises(WorkerCompatibilityError, match=name):
+        negotiate_submission(ready, cuda, "solve")
+    ready.pop("exterior_bem_options")
+    with pytest.raises(WorkerCompatibilityError, match=name):
+        negotiate_submission(ready, request, "solve")
+
+
+def test_default_formulation_still_works_with_older_workers(ready):
+    ready.pop("exterior_bem_options")
+    request, _ = tube_request(formulation="burton_miller", boundary_admittance={})
+    negotiate_submission(ready, request, "solve")
+
+
+@pytest.mark.parametrize("damage", [[], {"cpu": "formulation"}, {"cpu": [1]}])
+def test_malformed_capability_is_rejected(ready, damage):
+    ready["exterior_bem_options"] = damage
+    with pytest.raises(WorkerCompatibilityError, match="invalid exterior_bem_options"):
+        negotiate_submission(ready, tube_request()[0], "solve")
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"formulation": "chief"}, "formulation must be one of"),
+        ({"formulation": "complex_k", "complex_k_shift": 0}, "finite and positive"),
+        ({"boundary_admittance": {"boundary:wall": -0.1}}, "non-negative real part"),
+        ({"boundary_admittance": {"boundary:wall": [0.1]}}, "non-negative real part"),
+        ({"boundary_admittance": {"boundary:none": 0.1}}, "unknown boundary"),
+        ({"boundary_admittance": {"boundary:source": 0.1}}, "cannot also be"),
+        ({"complex_k_shift": 0.01}, "requires the complex_k"),
+        ({"infinite_baffle_boundary_id": "boundary:mouth", "symmetry": "ground"}, "ground plane"),
+        ({"infinite_baffle_boundary_id": "boundary:none"}, "unknown boundary"),
+        ({"infinite_baffle_boundary_id": "boundary:source"}, "cannot also be"),
+    ],
+)
+def test_invalid_options_fail_before_reaching_a_worker(options, message):
+    with pytest.raises(ValueError, match=message):
+        validate_solve_request(tube_request(**options)[0])
+
+
+@pytest.fixture(scope="module")
+def worker():
+    julia = os.environ.get("BEAT_TEST_JULIA")
+    if not julia:
+        pytest.skip("Set BEAT_TEST_JULIA to a Julia executable to run end-to-end solves.")
+    paths = engine_paths("cpu")
+    process = EngineWorker(
+        julia_executable=julia, solver_script=paths.system_solver, julia_threads=4, julia_project=paths.project
+    )
+    yield process
+    process.terminate()
+
+
+def solve(worker, request):
+    events = list(worker.submit(request))
+    result = next(event["result"] for event in events if event["type"] == "result")
+    arrays = {}
+    for quantity in result["quantities"]:
+        raw = base64.b64decode(quantity["values"]["content_base64"])
+        numbers = struct.unpack(f"<{len(raw) // 8}d", raw)
+        arrays[quantity["id"]] = [complex(a, b) for a, b in zip(numbers[::2], numbers[1::2])]
+    return arrays, result["diagnostics"]
+
+
+def panel_values(mesh, arrays, tag):
+    vertices, faces, tags = mesh
+    for face, face_tag, flux in zip(faces, tags, arrays["neumann"]):
+        if face_tag == tag:
+            a, b, c = (vertices[i] for i in face)
+            u, v = [q - p for p, q in zip(a, b)], [q - p for p, q in zip(a, c)]
+            cross = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+            yield math.hypot(*cross) / 2, sum(arrays["pressure"][i] for i in face) / 3, flux
+
+
+def power(mesh, arrays, tag):
+    return sum(area * (p.conjugate() * q).imag for area, p, q in panel_values(mesh, arrays, tag))
+
+
+@pytest.mark.parametrize("convention", ["exp(-i omega t)", "exp(+i omega t)"])
+@pytest.mark.parametrize("formulation", ["burton_miller", "standard", "complex_k"])
+def test_matched_tube_end_to_end(worker, formulation, convention):
+    request, mesh = tube_request(
+        formulation=formulation, boundary_admittance={"boundary:mouth": [1.0, 0.0]}, phasor_convention=convention
+    )
+    arrays, diagnostics = solve(worker, request)
+    assert diagnostics["formulation"] == f"exterior_{formulation}_neumann"
+    assert diagnostics["absorbing_walls"] is True and diagnostics["infinite_baffle"] is False
+    sign = 1 if convention == "exp(-i omega t)" else -1
+    wavenumber = 2 * math.pi * 330.0 / SOUND_SPEED
+    panels = list(panel_values(mesh, arrays, 2))
+    ratio = sum(area * p for area, p, _ in panels) / sum(area * q for area, _, q in panels)
+    # A plane wave travels to the matched end and does not come back.
+    assert abs(ratio * sign * 1j * wavenumber - 1) < 0.02
+
+
+@pytest.mark.parametrize("formulation", ["burton_miller", "standard", "complex_k"])
+def test_baffled_tube_end_to_end(worker, formulation):
+    request, mesh = tube_request(formulation=formulation, infinite_baffle_boundary_id="boundary:mouth")
+    arrays, diagnostics = solve(worker, request)
+    assert diagnostics["formulation"] == f"exterior_{formulation}_neumann" and diagnostics["infinite_baffle"] is True
+    front, behind = arrays["field"]
+    assert behind == 0
+    # Far in front of a small mouth, p = 2 G times its volume flux: four quarters.
+    flux = 4 * sum(area * q for area, _, q in panel_values(mesh, arrays, 3))
+    wavenumber = 2 * math.pi * 330.0 / SOUND_SPEED
+    assert abs(front / (2 * flux * cmath.exp(1j * wavenumber) / (4 * math.pi)) - 1) < 0.01
+    # A rigid cavity passes the piston's power on to the mouth.
+    given, passed = power(mesh, arrays, 2), -power(mesh, arrays, 3)
+    assert given > 0
+    assert abs(passed - given) < (0.15 if formulation == "complex_k" else 0.02) * given

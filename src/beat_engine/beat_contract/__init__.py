@@ -141,6 +141,71 @@ def _component_support(system: dict) -> None:
             _fail(path, "exterior electrodynamic_transducer requires compiled-system contract version 3")
 
 
+EXTERIOR_FORMULATIONS = ("burton_miller", "standard", "complex_k")
+
+
+def exterior_bem_options(options: dict) -> list[str]:
+    """The options in use that change which exterior problem is solved, or how."""
+    names = []
+    if str(options.get("formulation", "burton_miller")).strip().lower() != "burton_miller":
+        names.append("formulation")
+    if options.get("boundary_admittance"):
+        names.append("boundary_admittance")
+    if options.get("infinite_baffle_boundary_id") is not None:
+        names.append("infinite_baffle_boundary_id")
+    return names
+
+
+def _real(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _exterior_bem_options(request: dict) -> None:
+    system = request["compiled_system"]
+    options = request["solver_options"]
+    path = "request.solver_options"
+    if str(options.get("formulation", "burton_miller")).strip().lower() not in EXTERIOR_FORMULATIONS:
+        _fail(f"{path}.formulation", f"formulation must be one of {', '.join(EXTERIOR_FORMULATIONS)}")
+    shift = options.get("complex_k_shift")
+    if shift is not None:
+        if not (_real(shift) and shift > 0):
+            _fail(f"{path}.complex_k_shift", "complex_k_shift must be finite and positive")
+        if str(options.get("formulation", "")).strip().lower() != "complex_k":
+            _fail(f"{path}.complex_k_shift", "complex_k_shift requires the complex_k formulation")
+    names = exterior_bem_options(options)
+    if not names:
+        return
+    if any(region["kind"] == "bounded_air" for region in system["regions"]):
+        _fail(f"{path}.{names[0]}", f"{names[0]} requires an exterior system")
+    boundaries = {boundary["id"]: boundary for boundary in system["boundaries"]}
+    sources = {boundary_id for component in system["components"] for boundary_id in component["boundary_ids"]}
+    admittance = options.get("boundary_admittance") or {}
+    if not isinstance(admittance, dict):
+        _fail(f"{path}.boundary_admittance", "boundary_admittance must be an object")
+    for boundary_id, value in admittance.items():
+        parts = value if isinstance(value, list) else [value, 0.0]
+        if len(parts) != 2 or not all(_real(part) for part in parts) or parts[0] < 0:
+            _fail(
+                f"{path}.boundary_admittance.{boundary_id}",
+                "admittance must be a finite number or [real, imaginary] with a non-negative real part",
+            )
+        if boundary_id not in boundaries:
+            _fail(f"{path}.boundary_admittance.{boundary_id}", "unknown boundary")
+        if boundary_id in sources:
+            _fail(f"{path}.boundary_admittance.{boundary_id}", "a source boundary cannot also be an absorbing wall")
+    mouth = options.get("infinite_baffle_boundary_id")
+    if mouth is None:
+        return
+    if mouth not in boundaries:
+        _fail(f"{path}.infinite_baffle_boundary_id", "unknown boundary")
+    if mouth in admittance or mouth in sources:
+        _fail(f"{path}.infinite_baffle_boundary_id", "the baffle aperture cannot also be a source or an absorbing wall")
+    if any(component["kind"] == "electrodynamic_transducer" for component in system["components"]):
+        _fail(f"{path}.infinite_baffle_boundary_id", "electrodynamic_transducer does not support a baffle yet")
+    if str(options.get("symmetry", "off")).strip().lower() == "ground":
+        _fail(f"{path}.symmetry", "an infinite baffle cannot be combined with a ground plane")
+
+
 def _impedance_outputs(request: dict) -> None:
     system = request["compiled_system"]
     excited = {
@@ -277,3 +342,4 @@ def validate_solve_request(raw: dict) -> None:
     )
     _unique([output["id"] for output in raw["outputs"]], "request.outputs")
     _impedance_outputs(raw)
+    _exterior_bem_options(raw)
