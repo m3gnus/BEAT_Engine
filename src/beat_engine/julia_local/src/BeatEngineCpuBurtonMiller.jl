@@ -272,7 +272,10 @@ S, K', D or H. `q_neumann` is `dp0_dof_count x drive_count`; every drive's
 right-hand side is accumulated in the same pass.
 
 `formulation` is `:burton_miller` (default), `:standard` or `:complex_k`; see
-`BeatEngineCpuFormulation.jl`.
+`BeatEngineCpuFormulation.jl`. `wall_ratio` gives dp/dn / p per element for
+absorbing walls, and `aperture` lists the mouth elements of a cavity in an
+infinite baffle; see `BeatEngineCpuSources.jl` and `BeatEngineCpuBaffle.jl`.
+Pass the solved pressure to `beat_cpu_total_neumann` for dp/dn everywhere.
 
 Returns `(matrix, rhs, ...)` with `matrix` `N x N` and `rhs` `N x drives`.
 """
@@ -299,6 +302,8 @@ function assemble_burton_miller_neumann_system_cpu(
     far_pairs::Bool=false,
     formulation::Symbol=:burton_miller,
     complex_k_shift::Real=BEAT_CPU_COMPLEX_K_SHIFT,
+    wall_ratio=nothing,
+    aperture=nothing,
 ) where {T<:AbstractFloat}
     large_panels === nothing || !skip_singular || error("Large-panel integration corrects the singular pass; it cannot skip it.")
     _large_panel_require_singular_order(large_panels, singular_order)
@@ -315,13 +320,15 @@ function assemble_burton_miller_neumann_system_cpu(
     q_host = q_neumann isa AbstractMatrix ? q_neumann : reshape(q_neumann, :, 1)
     size(q_host, 1) == dp0_space.global_dof_count ||
         error("Fused CPU Burton-Miller assembly needs one Neumann row per DP0 dof.")
-    q_complex = Complex{T}.(q_host)
-    drive_count = size(q_complex, 2)
+    q_drives = Matrix{Complex{T}}(q_host)
+    drive_count = size(q_drives, 2)
+    q_complex = wall_ratio === nothing && aperture === nothing ? q_drives :
+        BeatCpuPanelSources(q_drives, dp0_space, wall_ratio, aperture)
 
     indices = cpu_cache === nothing ? collect(element_indices) : cpu_cache.indices
     p1_count = p1_space.global_dof_count
     lhs = zeros(Complex{T}, p1_count, p1_count)
-    rhs = zeros(Complex{T}, p1_count, drive_count)
+    rhs = zeros(Complex{T}, p1_count, size(q_complex, 2))
     # Burton-Miller's i/k, or the plain pressure equation with its damping.
     coupling = _beat_cpu_formulation(formulation, k, complex_k_shift)
     elements = cpu_cache === nothing ? _beat_cpu_element_data(mesh, p1_space, dp0_space) : cpu_cache.elements
@@ -489,7 +496,17 @@ function assemble_burton_miller_neumann_system_cpu(
         lhs .+= Complex{T}(0.5) .* Complex{T}.(identity_p1_p1)
         # Only the normal-derivative equation puts an identity on the right.
         coupling isa Complex &&
-            (rhs .+= (Complex{T}.(identity_p1_dp0) * q_complex) .* (-Complex{T}(0.5) * coupling))
+            _beat_cpu_add_identity_sources!(lhs, rhs, q_complex, identity_p1_dp0, -Complex{T}(0.5) * coupling, p1_space, dp0_space)
+    end
+    aperture_flux = nothing
+    if aperture !== nothing
+        aperture_elapsed = @elapsed begin
+            layer = _beat_cpu_aperture_single_layer(mesh, elements, aperture, k, singular_order, image_transforms)
+            aperture_flux, mouth = _beat_cpu_aperture_flux(layer, elements, aperture, p1_count)
+            lhs[:, mouth] .-= view(rhs, :, (drive_count + 1):size(rhs, 2)) * view(aperture_flux, :, mouth)
+            rhs = rhs[:, 1:drive_count]
+        end
+        timing !== nothing && (timing["fused_aperture_cpu"] = aperture_elapsed)
     end
     timing !== nothing && (timing["fused_identity_cpu"] = identity_elapsed)
 
@@ -507,6 +524,8 @@ function assemble_burton_miller_neumann_system_cpu(
         singular_kernel=singular_kernel,
         far_pairs=far_pairs,
         formulation=formulation,
+        aperture=aperture,
+        aperture_flux=aperture_flux,
     )
 end
 

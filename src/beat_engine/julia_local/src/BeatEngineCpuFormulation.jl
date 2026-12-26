@@ -198,10 +198,7 @@ function _beat_cpu_bm_regular_test_simd!(
         m = min(block, ssoa.n - j0 + 1)
         off = j0 - 1
         _beat_cpu_block_jacobians!(jac, ssoa, test_data.face, area4, off, m, skip_adjacent)
-        driven = false
-        for drive in axes(q_neumann, 2), j in 1:m
-            driven |= !iszero(q_neumann[dp0_dofs[off + j], drive])
-        end
+        driven = _beat_cpu_block_driven(q_neumann, dp0_dofs, off, m)
         fill!(lre, zero(T)); fill!(lim, zero(T)); fill!(rre, zero(T)); fill!(rim, zero(T))
         for tq in eachindex(test_quad.weights)
             fill!(are, zero(T)); fill!(aim, zero(T)); fill!(rsr, zero(T)); fill!(rsi, zero(T))
@@ -247,14 +244,9 @@ function _beat_cpu_bm_regular_test_simd!(
                 end
             end
         end
-        driven && for row in 1:3, drive in axes(q_neumann, 2)
-            total = zero(Complex{T})
-            for j in 1:m
-                jac[j] == zero(T) && continue
-                total += Complex{T}(rre[j, row], rim[j, row]) * q_neumann[dp0_dofs[off + j], drive]
-            end
-            rhs[test_data.p1_dofs[row], drive] += total
-        end
+        driven && _beat_cpu_add_block_sources!(
+            rhs, q_neumann, rre, rim, lre, lim, jac, dp0_dofs, test_data.p1_dofs, off, m,
+        )
         skip_adjacent && _beat_cpu_clear_touching!(lre, lim, ssoa.at_vertex, test_data.face, off, m)
         _beat_cpu_scatter_block!(lhs, ssoa.scatter[off ÷ block + 1], lre, lim, test_data.p1_dofs)
     end

@@ -350,10 +350,7 @@ function _beat_cpu_bm_regular_test_simd!(
             kn[j] = k2 * (tnx * snx[off + j] + tny * sny[off + j] + tnz * snz[off + j])
         end
         # Most panels of a mesh are rigid, and only driven ones reach the right-hand side.
-        driven = false
-        for drive in axes(q_neumann, 2), j in 1:m
-            driven |= !iszero(q_neumann[ssoa.dp0_dofs[off + j], drive])
-        end
+        driven = _beat_cpu_block_driven(q_neumann, ssoa.dp0_dofs, off, m)
         fill!(lre, zero(T)); fill!(lim, zero(T)); fill!(rre, zero(T)); fill!(rim, zero(T))
         fill!(cre, zero(T)); fill!(cim, zero(T))
         for tq in eachindex(test_quad.weights)
@@ -412,7 +409,6 @@ function _beat_cpu_bm_regular_test_simd!(
                 end
             end
         end
-        drive_count = size(q_neumann, 2)
         scurl = ssoa.curl
         for col in 1:3, row in 1:3
             c1, c2, c3 = test_data.curls[row]
@@ -425,19 +421,9 @@ function _beat_cpu_bm_regular_test_simd!(
                 lim[j, idx] = muladd(cp, cr * cim[j] + ci * cre[j], lim[j, idx])
             end
         end
-        # Each right-hand entry is a sum over the block, written once.
-        trial_dp0 = ssoa.dp0_dofs
-        for row in 1:3
-            grow = test_data.p1_dofs[row]
-            driven && for drive in 1:drive_count
-                total = zero(Complex{T})
-                for j in 1:m
-                    jac[j] == zero(T) && continue
-                    total += Complex{T}(rre[j, row], rim[j, row]) * q_neumann[trial_dp0[off + j], drive]
-                end
-                rhs[grow, drive] += total
-            end
-        end
+        driven && _beat_cpu_add_block_sources!(
+            rhs, q_neumann, rre, rim, lre, lim, jac, ssoa.dp0_dofs, test_data.p1_dofs, off, m,
+        )
         skip_adjacent && _beat_cpu_clear_touching!(lre, lim, ssoa.at_vertex, test_data.face, off, m)
         _beat_cpu_scatter_block!(lhs, ssoa.scatter[off ÷ block + 1], lre, lim, test_data.p1_dofs)
     end
