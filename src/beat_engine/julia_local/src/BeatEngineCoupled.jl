@@ -2254,6 +2254,8 @@ function build_coupled_system(
     prescribed_bem_normal_velocity=nothing,
     coupled_bem_assembly::Symbol=:auto,
     coupled_bem_image_fusion::Bool=true,
+    # Read by the CPU branch only.
+    cpu_regular_kernel::Symbol=:scalar,
     coupled_bem_max_registers::Int=0,
 ) where {T<:AbstractFloat}
     assembly_mode = resolve_coupled_bem_assembly(coupled_bem_assembly, bem_backend, validation_diagnostics)
@@ -2375,6 +2377,7 @@ function build_coupled_system(
         return_device=bem_backend in (:cuda, :rocm, :metal),
         accelerator_quadrature=bem_backend in (:cuda, :rocm, :metal),
         device_singular_cache=prepared.device_singular_cache,
+        cpu_regular_kernel=cpu_regular_kernel,
     )
     if bem_backend == :metal
         # The coupled algebra below runs on the CPU for Metal (no GPU LU), so

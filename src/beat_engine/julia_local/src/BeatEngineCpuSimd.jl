@@ -28,8 +28,8 @@
 # Nothing selects these kernels by default. Both CPU assembly functions and the
 # backend dispatcher default to :scalar, so every caller that does not ask --
 # the Metal and ROCm host-staged paths, the accelerator validators' CPU
-# references, the coupled solvers -- keeps the scalar arithmetic bit for bit.
-# The CPU solver entry points opt in by passing beat_cpu_regular_kernel().
+# references and direct coupled builds -- keeps the scalar arithmetic bit for bit. The CPU solver entry
+# points, coupled ones included, opt in by passing beat_cpu_regular_kernel().
 
 const _BEAT_CPU_REGULAR_BLOCK_SIZE = 256
 

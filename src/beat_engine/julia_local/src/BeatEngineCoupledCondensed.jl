@@ -1814,14 +1814,17 @@ function _condensed_bem_assembly_plan(condensed_cache, prepared, ::Type{T}, quad
 end
 
 """
-    _assemble_condensed_bem_operators(bem_mesh, prepared, wavenumber, singular_order; combined_identity=nothing)
+    _assemble_condensed_bem_operators(bem_mesh, prepared, wavenumber, singular_order; combined_identity=nothing, cpu_regular_kernel=:scalar)
 
 The BEM stage of one condensed frequency: the four regular Galerkin operators as host matrices.
-Metal assembles them on the GPU; the CPU uses this solver's own fork of the regular assembly.
+Metal assembles them on the GPU. The CPU uses this solver's own fork of the scalar assembly, or the
+shared vectorised one when the caller passes `cpu_regular_kernel=:simd`, as the driver does.
 With a `combined_identity` (`_condensed_bem_assembly_plan`), Metal instead assembles the
 Burton-Miller A and C directly, returned as `(combined=...,)` device storage.
 """
-function _assemble_condensed_bem_operators(bem_mesh, prepared, wavenumber, singular_order::Int; combined_identity=nothing)
+function _assemble_condensed_bem_operators(
+    bem_mesh, prepared, wavenumber, singular_order::Int; combined_identity=nothing, cpu_regular_kernel::Symbol=:scalar,
+)
     isnothing(combined_identity) || return (combined=BeatEngineCore.assemble_coupled_burton_miller_metal(
         bem_mesh, prepared, wavenumber; identity_cache=combined_identity,
     ),)
@@ -1846,6 +1849,20 @@ function _assemble_condensed_bem_operators(bem_mesh, prepared, wavenumber, singu
         # is private); either way the host tuple owns the device buffers, so
         # `device_operators` must not be released separately.
         metal_host_operators(device_operators)
+    elseif BeatEngineCore._beat_cpu_validated_regular_kernel(cpu_regular_kernel) === :simd
+        assemble_regular_galerkin_operators_cpu(
+            bem_mesh,
+            prepared.p1,
+            prepared.dp0,
+            wavenumber,
+            prepared.rule;
+            skip_singular=false,
+            singular_order=singular_order,
+            singular_cache=prepared.singular_cache,
+            cpu_cache=prepared.cpu_assembly_cache,
+            symmetry_mode=prepared.symmetry_mode,
+            regular_kernel=:simd,
+        )
     else
         assemble_condensed_regular_operators(
             bem_mesh,
@@ -1914,6 +1931,7 @@ function assemble_condensed_bem_operators(
     sound_speed::T;
     regular_quadrature_order::Union{Nothing,Int}=nothing,
     singular_order::Int=2,
+    cpu_regular_kernel::Symbol=:scalar,
 ) where {T<:AbstractFloat}
     started = time_ns()
     order = isnothing(regular_quadrature_order) ? cache.base_quadrature_order : regular_quadrature_order
@@ -1925,7 +1943,7 @@ function assemble_condensed_bem_operators(
     wavenumber = (T(2pi) * frequency_hz) / sound_speed
     _, combined_identity = _condensed_bem_assembly_plan(cache, prepared, T, order)
     operators = _assemble_condensed_bem_operators(
-        bem_mesh, prepared, wavenumber, singular_order; combined_identity=combined_identity,
+        bem_mesh, prepared, wavenumber, singular_order; combined_identity=combined_identity, cpu_regular_kernel=cpu_regular_kernel,
     )
     bem_lhs, bem_rhs_operator, bem_interface_block = _combine_condensed_bem_operators!(operators, prepared, wavenumber)
     return (
@@ -1975,6 +1993,8 @@ function build_condensed_coupled_system(
     prescribed_bem_normal_velocity=nothing,
     schur_block_columns::Int=32,
     allow_transducer_condensation::Bool=true,
+    # Read by the CPU branch only; an accelerator BEM stage ignores it.
+    cpu_regular_kernel::Symbol=:scalar,
     bem_operators=nothing,
 ) where {T<:AbstractFloat}
     # `relative_residual` needs the monolithic coupled matrix, which this formulation never
@@ -2214,7 +2234,7 @@ function build_condensed_coupled_system(
         prefetched = nothing
         operators = if isnothing(bem_operators)
             _assemble_condensed_bem_operators(
-                bem_mesh, prepared, wavenumber, singular_order; combined_identity=combined_identity,
+                bem_mesh, prepared, wavenumber, singular_order; combined_identity=combined_identity, cpu_regular_kernel=cpu_regular_kernel,
             )
         else
             # Assembled and combined ahead by the sweep pipeline (`assemble_condensed_bem_operators`);

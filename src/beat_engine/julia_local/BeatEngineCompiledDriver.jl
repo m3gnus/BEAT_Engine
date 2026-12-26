@@ -3215,6 +3215,7 @@ function solve_request_impl(request; event_mode=false)
     sweep_pipeline_samples = NTuple{5,Float64}[]
     release_pipelined_operators = produced -> release_condensed_bem_operators!(produced, bem_backend)
     pipeline_frequencies = request["frequencies_hz"]
+    coupled_cpu_regular_kernel = :scalar
     produce_operators = index -> assemble_condensed_bem_operators(
         bem_mesh,
         coupled_cache,
@@ -3223,6 +3224,7 @@ function solve_request_impl(request; event_mode=false)
         regular_quadrature_order=quadrature_selections === nothing ? nothing :
                                  quadrature_selections[index].order,
         singular_order=singular_order,
+        cpu_regular_kernel=coupled_cpu_regular_kernel,
     )
     # Two more combined operator sets (the one queued and the one being built) live beside the
     # sweep's own: the dense Burton-Miller matrix, its right-hand-side operator and `-C Q`.
@@ -3235,8 +3237,10 @@ function solve_request_impl(request; event_mode=false)
     large_panel_mesh_rules = LargePanelRules(bem_mesh, singular_order)
     large_panel_warned = false
     try
-        # CPU exterior fields use BLAB_BEAT_CPU_FIELD_KERNEL (default simd), as exterior-only solves do.
+        # CPU regular pairs and exterior fields use BLAB_BEAT_CPU_REGULAR_KERNEL and
+        # BLAB_BEAT_CPU_FIELD_KERNEL (default simd), as exterior-only solves do.
         # Read inside the `try` so an invalid value takes the normal error and cleanup path.
+        coupled_cpu_regular_kernel = bem_backend == :cpu ? BeatEngineCore.beat_cpu_regular_kernel() : :scalar
         coupled_cpu_field_kernel = exterior_cpu_field_kernel(bem_backend)
         if metal_field_batch !== nothing
             metal_field_points = BeatEngineCore.prepare_metal_field_output_points(metal_field_batch.point_sets)
@@ -3297,6 +3301,7 @@ function solve_request_impl(request; event_mode=false)
                     # ROM exports and the rank experiment read transducer surfaces from the Schur block.
                     allow_transducer_condensation=!rom_requested &&
                         isnothing(get(solver_options, "speaker_rom_rank_experiment", nothing)),
+                    cpu_regular_kernel=coupled_cpu_regular_kernel,
                     bem_operators=sweep_pipeline === nothing ? nothing :
                                   () -> take_sweep_assembly!(sweep_pipeline, frequency_index - sweep_pipeline_start + 1),
                 )
@@ -3320,6 +3325,7 @@ function solve_request_impl(request; event_mode=false)
                     coupled_bem_assembly=coupled_bem_assembly,
                     coupled_bem_image_fusion=coupled_bem_image_fusion,
                     coupled_bem_max_registers=coupled_bem_max_registers,
+                    cpu_regular_kernel=coupled_cpu_regular_kernel,
                     bulk_loss_factor_by_vertex=fem_domains.bulk_loss_factor_by_vertex,
                     wall_impedances=fem_domains.wall_impedances,
                     thermoviscous_walls=fem_domains.thermoviscous_walls,
@@ -3736,6 +3742,7 @@ function solve_request_impl(request; event_mode=false)
                 "coupled_bem_assembly" => hasproperty(coupled_system, :coupled_bem_assembly) ? String(coupled_system.coupled_bem_assembly) : "operators",
                 "coupled_bem_assembly_fallback_reason" => get(coupled_system, :coupled_bem_assembly_fallback_reason, nothing),
                 "coupled_host_zgemm" => BeatEngineCoupledCondensed.host_zgemm_path(),
+                "cpu_regular_kernel" => bem_backend == :cpu ? String(coupled_cpu_regular_kernel) : nothing,
                 "cpu_field_kernel" => bem_backend == :cpu ? String(coupled_cpu_field_kernel) : nothing,
                 "coupled_bem_image_fusion" => hasproperty(coupled_system, :coupled_bem_image_fusion) && coupled_system.coupled_bem_image_fusion,
                 "coupled_bem_max_registers" => hasproperty(coupled_system, :coupled_bem_max_registers) ? coupled_system.coupled_bem_max_registers : 0,
