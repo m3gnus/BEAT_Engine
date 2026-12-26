@@ -16,7 +16,7 @@
 #   0.78 eps(T), against Base's 0.25 (Float32) and 0.39 (Float64).
 # - A coincident point pair is masked (inv_radius = 0, which zeroes every term
 #   it contributes) instead of skipped, and an adjacent trial element gets a
-#   zero Jacobian and is not scattered.
+#   zero Jacobian and adds zeros.
 # - The basis expansion is summed over trial points first and the outer
 #   product with the test basis is taken afterwards.
 #
@@ -109,6 +109,24 @@ function _beat_cpu_block_scatter(p1_dofs::Matrix{Int}, off::Int, m::Int)
     return BeatCpuBlockScatter(dofs, first_entry, last.(entries))
 end
 
+# Touching elements have a zero Jacobian, but a sliver's non-finite curl or
+# normal still turns their entries into NaN. Clear them before the sums below.
+@inline function _beat_cpu_clear_touching!(
+    re::Matrix{T}, im::Matrix{T}, at_vertex, face, off::Int, m::Int,
+) where {T<:AbstractFloat}
+    for vertex in face
+        vertex <= length(at_vertex) || continue
+        for position in at_vertex[vertex]
+            off < position <= off + m || continue
+            for col in 1:9
+                re[position - off, col] = zero(T)
+                im[position - off, col] = zero(T)
+            end
+        end
+    end
+    return nothing
+end
+
 @inline function _beat_cpu_scatter_block!(
     matrix, scatter::BeatCpuBlockScatter, re::Matrix{T}, im::Matrix{T}, rows,
 ) where {T<:AbstractFloat}
@@ -172,8 +190,20 @@ end
     return nothing
 end
 
+function _beat_cpu_trial_tables(elements, trial_indices, p1_dofs)
+    n = length(trial_indices)
+    block = _BEAT_CPU_REGULAR_BLOCK_SIZE
+    scatter = [_beat_cpu_block_scatter(p1_dofs, off, min(block, n - off)) for off in 0:block:(n - 1)]
+    vertex_count = maximum(index -> maximum(elements[index].face), trial_indices; init=0)
+    at_vertex = [Int[] for _ in 1:vertex_count]
+    for (j, element_index) in enumerate(trial_indices), vertex in elements[element_index].face
+        push!(at_vertex[vertex], j)
+    end
+    return scatter, at_vertex
+end
+
 function BeatCpuRegularSoA(
-    elements::Vector{BeatCpuElementData{T}}, regular_quadrature, indices,
+    elements::Vector{BeatCpuElementData{T}}, regular_quadrature, indices; tables=nothing,
 ) where {T<:AbstractFloat}
     trial_indices = collect(Int, indices)
     n = length(trial_indices)
@@ -204,13 +234,9 @@ function BeatCpuRegularSoA(
             curl[j, 3 * (col - 1) + d] = element.curls[col][d]
         end
     end
-    block = _BEAT_CPU_REGULAR_BLOCK_SIZE
-    scatter = [_beat_cpu_block_scatter(p1_dofs, off, min(block, n - off)) for off in 0:block:(n - 1)]
-    vertex_count = maximum(index -> maximum(elements[index].face), trial_indices; init=0)
-    at_vertex = [Int[] for _ in 1:vertex_count]
-    for (j, element_index) in enumerate(trial_indices), vertex in elements[element_index].face
-        push!(at_vertex[vertex], j)
-    end
+    # Reflection keeps faces and dofs, so an image reuses its source's tables.
+    scatter, at_vertex = tables === nothing ?
+        _beat_cpu_trial_tables(elements, trial_indices, p1_dofs) : (tables.scatter, tables.at_vertex)
     return BeatCpuRegularSoA{T}(
         trial_indices, n, px, py, pz, nx, ny, nz, area, curl, p1_dofs, dp0_dofs, basis, weights, scatter, at_vertex,
     )
@@ -383,7 +409,7 @@ function _beat_cpu_bm_regular_test_simd!(
                 rhs[grow, drive] += total
             end
         end
-        # Touching elements hold zeros here, from their zero Jacobian.
+        skip_adjacent && _beat_cpu_clear_touching!(lre, lim, ssoa.at_vertex, test_data.face, off, m)
         _beat_cpu_scatter_block!(lhs, ssoa.scatter[off ÷ block + 1], lre, lim, test_data.p1_dofs)
     end
     return nothing
@@ -521,6 +547,10 @@ function _beat_cpu_accumulate_regular_test_simd!(
                 adjoint_double_layer[grow, dp0] += Complex{T}(adjre[j, row], adjim[j, row])
             end
         end
+        if skip_adjacent
+            _beat_cpu_clear_touching!(lre, lim, ssoa.at_vertex, test_data.face, off, m)
+            _beat_cpu_clear_touching!(hbre, hbim, ssoa.at_vertex, test_data.face, off, m)
+        end
         scatter = ssoa.scatter[off ÷ block + 1]
         _beat_cpu_scatter_block!(double_layer, scatter, lre, lim, test_data.p1_dofs)
         _beat_cpu_scatter_block!(hypersingular, scatter, hbre, hbim, test_data.p1_dofs)
@@ -584,7 +614,7 @@ function _beat_cpu_regular_simd_pass!(
             _beat_cpu_reflect_element_data(elements, transform) : cpu_cache.image_elements[transform_index]
         image_quadrature = cpu_cache === nothing ?
             _beat_cpu_reflect_regular_quadrature_data(regular_quadrature, transform) : cpu_cache.image_quadrature[transform_index]
-        image_soa = BeatCpuRegularSoA(image_elements, image_quadrature, indices)
+        image_soa = BeatCpuRegularSoA(image_elements, image_quadrature, indices; tables=soa)
         _beat_cpu_regular_simd_groups!(color_groups, scratch, threaded_enabled) do test_index, work
             apply_test!(elements[test_index], regular_quadrature[test_index], image_elements, image_soa, work, false)
         end
