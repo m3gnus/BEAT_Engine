@@ -327,7 +327,18 @@ function assemble_burton_miller_neumann_system_cpu(
     end
     image_transforms = cpu_cache === nothing ? collect(symmetry_image_transforms(symmetry_mode)) : cpu_cache.image_transforms
 
-    regular_elapsed = regular_kernel === :simd ? (@elapsed _beat_cpu_bm_regular_simd_pass!(
+    # The vectorised kernel integrates large panels' regular pairs under their own
+    # rules straight away; the scalar pass uses the base rule and is corrected below.
+    panel_passes = nothing
+    panel_elapsed = @elapsed if large_panels !== nothing
+        panel_passes = BeatCpuPanelPasses(mesh, large_panels, elements, regular_quadrature, image_transforms)
+    end
+    panels_replace_regular = large_panels !== nothing && regular_kernel === :simd
+
+    regular_elapsed = panels_replace_regular ? (@elapsed _beat_cpu_bm_large_panel_regular!(
+        lhs, rhs, q_complex, mesh, large_panels, panel_passes, indices, color_groups,
+        threaded_enabled, image_transforms, k, coupling; replace=true,
+    )) : regular_kernel === :simd ? (@elapsed _beat_cpu_bm_regular_simd_pass!(
         lhs, rhs, q_complex, mesh, elements, regular_quadrature, indices, color_groups,
         threaded_enabled, image_transforms, cpu_cache, k, coupling,
     )) : @elapsed begin
@@ -444,12 +455,18 @@ function assemble_burton_miller_neumann_system_cpu(
     timing !== nothing && (timing["fused_image_singular_cpu_scatter"] = image_singular_elapsed)
 
     if large_panels !== nothing
-        panel_elapsed = @elapsed _beat_cpu_bm_apply_large_panels!(
-            lhs, rhs, q_complex, mesh, large_panels, elements, regular_quadrature,
-            singular_cache === nothing ? build_singular_correction_cache(mesh, singular_order, indices) : singular_cache,
-            indices, color_groups, threaded_enabled, image_transforms, k, coupling,
-            singular_kernel === :simd ? _beat_cpu_duffy_rule_soas : identity,
-        )
+        panel_elapsed += @elapsed begin
+            panels_replace_regular || _beat_cpu_bm_large_panel_regular!(
+                lhs, rhs, q_complex, mesh, large_panels, panel_passes, indices, color_groups,
+                threaded_enabled, image_transforms, k, coupling; replace=false,
+            )
+            _beat_cpu_bm_apply_large_panel_singular!(
+                lhs, rhs, q_complex, mesh, large_panels, panel_passes,
+                singular_cache === nothing ? build_singular_correction_cache(mesh, singular_order, indices) : singular_cache,
+                indices, color_groups, threaded_enabled, image_transforms, k, coupling,
+                singular_kernel === :simd ? _beat_cpu_duffy_rule_soas : identity,
+            )
+        end
         timing !== nothing && (timing["fused_large_panel_cpu"] = panel_elapsed)
     end
 

@@ -14,14 +14,15 @@
 # large panel paired with a small one pays for one fine rule, not two. Touching
 # pairs take the same decision through the Duffy order.
 #
-# The result is added as a correction after the existing passes,
+# Fused Burton-Miller assembly with the vectorised kernel integrates every regular
+# pair once, under those rules. The other paths add a correction after their
+# base-rule passes,
 #
 #   operator += I(fine, fine) - I(base, base)
 #
-# so a frequency with no large panel has no plan at all and runs the same code
-# as before, bit for bit, and so does every pair of small panels at a frequency
-# that has one. The correction reuses the assembly's own kernels; the subtracted
-# term is the same kernel with negated weights.
+# where the subtracted term is the same kernel with negated weights. Either way a
+# frequency with no large panel has no plan at all and runs the same code as
+# before, bit for bit, and a pair of small panels keeps the base rule.
 #
 # `LargePanelRules` lives as long as a request and owns what does not depend on
 # frequency. `large_panel_plan` returns this frequency's decision, or `nothing`.
@@ -237,7 +238,9 @@ function _beat_cpu_panel_quadrature(mesh::BoundaryMesh{T}, plan::LargePanelPlan{
     return quadrature
 end
 
-function _beat_cpu_panel_classes(elements, passes, plan::LargePanelPlan{T}, indices, image_transforms) where {T<:AbstractFloat}
+function _beat_cpu_panel_classes(
+    elements, passes, plan::LargePanelPlan{T}, indices, image_transforms; replace::Bool=false,
+) where {T<:AbstractFloat}
     (; base_quadrature, quadrature) = passes
     reflected_base = passes.image_base_quadrature
     reflected_fine = passes.image_quadrature
@@ -247,23 +250,26 @@ function _beat_cpu_panel_classes(elements, passes, plan::LargePanelPlan{T}, indi
         class_indices = [element_index for element_index in indices if plan.panel_orders[element_index] == order]
         class_elements = elements[class_indices]
         positions = eachindex(class_indices)
-        soa_of(class_elements, source) = BeatCpuRegularSoA(class_elements, source[class_indices], positions)
+        # A replacing pass subtracts nothing, so it leaves the base arrays empty.
+        base_positions = replace ? (1:0) : positions
+        soa_of(class_elements, source, positions=positions) = BeatCpuRegularSoA(class_elements, source[class_indices], positions)
         image_elements = [_beat_cpu_reflect_element_data(class_elements, transform) for transform in image_transforms]
         push!(classes, BeatCpuPanelClass{T}(
             order, class_indices, class_elements,
             soa_of(class_elements, quadrature),
-            _beat_cpu_negated(soa_of(class_elements, base_quadrature)),
+            _beat_cpu_negated(soa_of(class_elements, base_quadrature, base_positions)),
             image_elements,
             [soa_of(image_elements[i], reflected_fine[i]) for i in eachindex(image_transforms)],
-            [_beat_cpu_negated(soa_of(image_elements[i], reflected_base[i])) for i in eachindex(image_transforms)],
+            [_beat_cpu_negated(soa_of(image_elements[i], reflected_base[i], base_positions)) for i in eachindex(image_transforms)],
         ))
     end
     return classes
 end
 
-function _beat_cpu_panel_regular_costs(passes, plan, indices)
+function _beat_cpu_panel_regular_costs(passes, plan, indices; replace::Bool=false)
     point_counts = [length(quad.points) for quad in passes.quadrature]
     total_points = sum(point_counts[index] for index in indices)
+    replace && return point_counts .* total_points
     large_indices = [index for index in indices if plan.panel_orders[index] != 0]
     large_points = sum((point_counts[index] for index in large_indices); init=0)
     return [
@@ -292,26 +298,28 @@ function _beat_cpu_panel_regular_groups!(apply_test!, groups, scratch, threaded_
     return nothing
 end
 
-# The correction's regular half. Test ownership is that of the regular pass, so
-# the colouring keeps the writes race-free. `apply_test!` is the regular pass's
-# per-test kernel call.
+# The regular pairs of a plan: the correction's regular half, or with `replace`
+# the whole regular pass, every pair under its own rules and no base pass before
+# it. Test ownership is that of the regular pass, so the colouring keeps the
+# writes race-free. `apply_test!` is the regular pass's per-test kernel call.
 function _beat_cpu_panel_regular_pass!(
-    apply_test!, elements, passes, plan, indices, image_transforms, color_groups, threaded_enabled::Bool, scratch,
+    apply_test!, elements, passes, plan, indices, image_transforms, color_groups, threaded_enabled::Bool, scratch;
+    replace::Bool=false,
 )
     (; base_quadrature, quadrature) = passes
-    classes = _beat_cpu_panel_classes(elements, passes, plan, indices, image_transforms)
+    classes = _beat_cpu_panel_classes(elements, passes, plan, indices, image_transforms; replace)
     base_class = isempty(classes) ? 0 : (first(classes).order == 0 ? 1 : 0)
-    costs = _beat_cpu_panel_regular_costs(passes, plan, indices)
+    costs = _beat_cpu_panel_regular_costs(passes, plan, indices; replace)
     _beat_cpu_panel_regular_groups!(color_groups, scratch, threaded_enabled, costs) do test_index, work
         test_data = elements[test_index]
         test_large = plan.panel_orders[test_index] != 0
         for (class_index, class) in enumerate(classes)
-            !test_large && class_index == base_class && continue
+            !replace && !test_large && class_index == base_class && continue
             apply_test!(test_data, quadrature[test_index], class.elements, class.fine, work, true)
-            apply_test!(test_data, base_quadrature[test_index], class.elements, class.negated_base, work, true)
+            replace || apply_test!(test_data, base_quadrature[test_index], class.elements, class.negated_base, work, true)
             for image in eachindex(class.image_elements)
                 apply_test!(test_data, quadrature[test_index], class.image_elements[image], class.image_fine[image], work, false)
-                apply_test!(test_data, base_quadrature[test_index], class.image_elements[image], class.image_negated_base[image], work, false)
+                replace || apply_test!(test_data, base_quadrature[test_index], class.image_elements[image], class.image_negated_base[image], work, false)
             end
         end
     end
@@ -393,30 +401,26 @@ function BeatCpuPanelPasses(mesh::BoundaryMesh{T}, plan::LargePanelPlan{T}, elem
 end
 
 """
-Add the large-panel correction to a fused Burton-Miller system, before the
-orbit weights and the identity terms.
+A plan's regular pairs in a fused Burton-Miller system, before the orbit weights
+and the identity terms: a correction to the base pass, or with `replace` the pass
+itself. `_beat_cpu_bm_apply_large_panel_singular!` completes either one.
 """
-function _beat_cpu_bm_apply_large_panels!(
-    lhs, rhs, q_complex, mesh::BoundaryMesh{T}, plan::LargePanelPlan{T}, elements, base_quadrature, base_singular_cache,
-    indices, color_groups, threaded_enabled::Bool, image_transforms, k::T, coupling::Complex{T}, singular_rule_form,
+function _beat_cpu_bm_large_panel_regular!(
+    lhs, rhs, q_complex, mesh::BoundaryMesh{T}, plan::LargePanelPlan{T}, passes,
+    indices, color_groups, threaded_enabled::Bool, image_transforms, k::T, coupling::Complex{T}; replace::Bool,
 ) where {T<:AbstractFloat}
-    passes = BeatCpuPanelPasses(mesh, plan, elements, base_quadrature, image_transforms)
     groups = threaded_enabled ? color_groups : _beat_cpu_element_color_groups(mesh, indices)
     scratch = [BeatCpuRegularScratch{T}(_BEAT_CPU_REGULAR_BLOCK_SIZE)
                for _ in 1:(threaded_enabled ? Threads.nthreads() : 1)]
     _beat_cpu_transpose_square!(lhs)
     _beat_cpu_panel_regular_pass!(
-        elements, passes, plan, indices, image_transforms, groups, threaded_enabled, scratch,
+        passes.elements, passes, plan, indices, image_transforms, groups, threaded_enabled, scratch; replace,
     ) do test_data, test_quad, trial_elements, soa, work, skip_adjacent
         _beat_cpu_bm_regular_test_simd!(
             lhs, rhs, q_complex, test_data, test_quad, trial_elements, soa, k, coupling, work, skip_adjacent,
         )
     end
     _beat_cpu_transpose_square!(lhs)
-    _beat_cpu_bm_apply_large_panel_singular!(
-        lhs, rhs, q_complex, mesh, plan, passes, base_singular_cache, indices, color_groups, threaded_enabled,
-        image_transforms, k, coupling, singular_rule_form,
-    )
     return nothing
 end
 

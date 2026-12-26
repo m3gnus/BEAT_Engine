@@ -33,16 +33,18 @@ to reproduce the fixed-rule numbers.
 
 ## How it is applied
 
-The result is a correction added after the existing passes,
+CPU fused Burton-Miller assembly with the vectorised kernel (the default in
+compiled and source requests) integrates each regular pair once, under its own
+panels' rules. Every other path adds a correction after its base-rule passes,
 
 ```text
 operator += I(fine, fine) - I(base, base)
 ```
 
-so the regular, singular and image kernels are untouched. A frequency with no
+so the regular, singular and image kernels are untouched either way. A frequency with no
 panel above the limit has no plan and runs the same code as before, bit for bit,
-on every backend. At a frequency with a plan, a pair of two small panels is left
-alone.
+on every backend. At a frequency with a plan, a pair of two small panels keeps
+the base rule.
 
 | Stage | CPU | Metal |
 |---|---|---|
@@ -52,7 +54,8 @@ alone.
 | Field | a per-frequency source list | the same list on the device |
 
 The subtracted term is the same kernel with negated weights. Image-touching pairs
-take the form the CPU assembly already uses: the regular correction reaches them,
+take the form the CPU assembly already uses: the regular pass or correction leaves
+them under the fine rule,
 then `(Duffy fine - regular fine) - (Duffy base - regular base)` finishes them.
 
 ## What it covers

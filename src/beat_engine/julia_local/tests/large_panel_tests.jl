@@ -65,8 +65,8 @@ end
     @test owners[33:34] == [1, 2]
 end
 
-@testset "Dealt Float64 corrections are bitwise identical to serial corrections" begin
-    for symmetry in (:off, :x)
+@testset "Dealt Float64 panel passes are bitwise identical to serial passes" begin
+    for symmetry in (:off, :x), replace in (false, true)
         mesh = _large_panel_sphere(Float64; symmetry=symmetry, level=1)
         p1, dp0 = build_p1_space(mesh), build_dp0_space(mesh)
         rule = triangle_rule(Float64, 4)
@@ -76,12 +76,13 @@ end
         (; elements, regular_quadrature, indices, image_transforms) = cache
         passes = _LP.BeatCpuPanelPasses(mesh, plan, elements, regular_quadrature, image_transforms)
         groups = _LP._beat_cpu_element_color_groups(mesh, indices)
-        costs = _LP._beat_cpu_panel_regular_costs(passes, plan, indices)
+        costs = _LP._beat_cpu_panel_regular_costs(passes, plan, indices; replace)
         large = [index for index in indices if plan.panel_orders[index] != 0]
         small = [index for index in indices if plan.panel_orders[index] == 0]
         @test !isempty(large) && !isempty(small)
         @test costs[first(large)] == length(passes.quadrature[first(large)].points) * sum(length(q.points) for q in passes.quadrature)
-        @test costs[first(small)] == 6sum(length(passes.quadrature[index].points) for index in large) + 36length(large)
+        @test costs[first(small)] == (replace ? 6sum(length(q.points) for q in passes.quadrature) :
+            6sum(length(passes.quadrature[index].points) for index in large) + 36length(large))
         q = ComplexF64[complex(sin(0.7 * row * drive), cos(0.4 * row + drive))
                        for row in 1:dp0.global_dof_count, drive in 1:2]
         function correction(threaded, chunk_count)
@@ -89,7 +90,7 @@ end
             rhs = zeros(ComplexF64, p1.global_dof_count, size(q, 2))
             scratch = [_LP.BeatCpuRegularScratch{Float64}(_LP._BEAT_CPU_REGULAR_BLOCK_SIZE) for _ in 1:chunk_count]
             _LP._beat_cpu_panel_regular_pass!(
-                elements, passes, plan, indices, image_transforms, groups, threaded, scratch,
+                elements, passes, plan, indices, image_transforms, groups, threaded, scratch; replace,
             ) do test_data, test_quad, trial_elements, soa, work, skip_adjacent
                 _LP._beat_cpu_bm_regular_test_simd!(
                     lhs, rhs, q, test_data, test_quad, trial_elements, soa, k,
@@ -211,8 +212,8 @@ end
     k = T(_large_panel_mixed_k(full))
     points = [SVector{3,T}(3cos(a), 3sin(a), 1.0) for a in (0.3, 1.1, 2.0, 3.7, 5.1)]
     reference = _large_panel_field(full, :off, k, points)
-    for symmetry in (:x, :xy)
-        @test _large_panel_field(_large_panel_sphere(T; symmetry=symmetry), symmetry, k, points) ≈ reference rtol = 1.0e-5
+    for symmetry in (:x, :xy), kernel in (:simd, :scalar)
+        @test _large_panel_field(_large_panel_sphere(T; symmetry=symmetry), symmetry, k, points; kernel=kernel) ≈ reference rtol = 1.0e-5
     end
     # A request's Duffy order can already exceed what a panel asks for. The
     # image-touching pairs' regular correction still has to come back out.
@@ -221,7 +222,7 @@ end
 end
 
 @testset "Large-panel blocks under both phasor conventions" begin
-    for symmetry in (:off, :x)
+    for symmetry in (:off, :x), kernel in (:simd, :scalar)
         mesh = _large_panel_sphere(Float64; symmetry=symmetry, level=1)
         p1, dp0 = build_p1_space(mesh), build_dp0_space(mesh)
         rule = triangle_rule(Float64, 4)
@@ -237,11 +238,11 @@ end
                 @test any(==(0), plan.panel_orders) && any(>(0), plan.panel_orders)
                 fused = assemble_burton_miller_neumann_system_cpu(
                     mesh, p1, dp0, q, k, rule; identity_p1_p1, identity_p1_dp0,
-                    singular_order=4, symmetry_mode=symmetry, large_panels=plan,
+                    singular_order=4, symmetry_mode=symmetry, regular_kernel=kernel, singular_kernel=kernel, large_panels=plan,
                 )
                 operators = assemble_regular_galerkin_operators_cpu(
                     mesh, p1, dp0, k, rule; skip_singular=false, singular_order=4,
-                    symmetry_mode=symmetry, large_panels=plan,
+                    symmetry_mode=symmetry, regular_kernel=kernel, large_panels=plan,
                 )
                 return (; plan, fused, operators)
             end
@@ -260,8 +261,8 @@ end
     end
 end
 
-@testset "Independent drives in the fused correction" begin
-    for symmetry in (:off, :x)
+@testset "Independent drives in the fused system" begin
+    for symmetry in (:off, :x), kernel in (:simd, :scalar)
         mesh = _large_panel_sphere(Float64; symmetry=symmetry, level=1)
         p1, dp0 = build_p1_space(mesh), build_dp0_space(mesh)
         rule = triangle_rule(Float64, 4)
@@ -274,13 +275,48 @@ end
                        for row in 1:dp0.global_dof_count, column in 1:2]
         assemble(drives) = assemble_burton_miller_neumann_system_cpu(
             mesh, p1, dp0, drives, k, rule; identity_p1_p1, identity_p1_dp0,
-            singular_order=4, symmetry_mode=symmetry, large_panels=plan,
+            singular_order=4, symmetry_mode=symmetry, regular_kernel=kernel, singular_kernel=kernel, large_panels=plan,
         )
         together = assemble(q)
         for column in axes(q, 2)
             separate = assemble(q[:, column:column])
             @test together.matrix ≈ separate.matrix rtol = 1.0e-12
             @test together.rhs[:, column:column] ≈ separate.rhs rtol = 1.0e-12
+        end
+    end
+end
+
+# The vectorised kernel integrates a plan's regular pairs once; the scalar one
+# integrates at the base rule and corrects. The two share no regular pass.
+@testset "Replacing the base rule equals correcting it" begin
+    T = Float64
+    for symmetry in (:off, :x, :xy, :ground), cached in (false, true), convention in (NEGATIVE_TIME_PHASOR, POSITIVE_TIME_PHASOR)
+        mesh = _large_panel_sphere(T; symmetry=symmetry, level=symmetry in (:off, :ground) ? 1 : 2)
+        p1, dp0 = build_p1_space(mesh), build_dp0_space(mesh)
+        rule = triangle_rule(T, 4)
+        k = _large_panel_mixed_k(mesh)
+        rules = LargePanelRules(mesh, 4)
+        identity_p1_p1 = assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :p1; symmetry_mode=symmetry)
+        identity_p1_dp0 = assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :dp0; symmetry_mode=symmetry)
+        q = ComplexF64[complex(sin(0.7 * row * column), cos(0.4 * row + column))
+                       for row in 1:dp0.global_dof_count, column in 1:2]
+        for indices in (collect(eachindex(mesh.faces)), collect(1:3:length(mesh.faces)))
+            cache = cached ? _LP.build_beat_cpu_assembly_cache(
+                mesh, p1, dp0, rule; singular_order=4, element_indices=indices, symmetry_mode=symmetry,
+            ) : nothing
+            replaced, corrected = with_phasor_convention(convention) do
+                plan = large_panel_plan(rules, outgoing_wavenumber(k))
+                @test any(==(0), plan.panel_orders[indices]) && any(>(0), plan.panel_orders[indices])
+                map((:simd, :scalar)) do kernel
+                    assemble_burton_miller_neumann_system_cpu(
+                        mesh, p1, dp0, q, k, rule; identity_p1_p1, identity_p1_dp0, singular_order=4,
+                        element_indices=indices, cpu_cache=cache, symmetry_mode=symmetry,
+                        regular_kernel=kernel, singular_kernel=kernel, large_panels=plan,
+                    )
+                end
+            end
+            @test maximum(abs, replaced.matrix - corrected.matrix) <= 1.0e-12 * maximum(abs, corrected.matrix)
+            @test maximum(abs, replaced.rhs - corrected.rhs) <= 1.0e-12 * maximum(abs, corrected.rhs)
         end
     end
 end

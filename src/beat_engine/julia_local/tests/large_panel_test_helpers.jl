@@ -160,7 +160,7 @@ function _large_panel_mixed_k(mesh)
     return 0.5 * (limit / minimum(edges) + limit / maximum(edges))
 end
 
-function _large_panel_field(mesh, symmetry, k::T, points; singular_order::Int=4) where {T<:AbstractFloat}
+function _large_panel_field(mesh, symmetry, k::T, points; singular_order::Int=4, kernel::Symbol=:simd) where {T<:AbstractFloat}
     p1 = build_p1_space(mesh)
     dp0 = build_dp0_space(mesh)
     rule = triangle_rule(T, 4)
@@ -168,6 +168,7 @@ function _large_panel_field(mesh, symmetry, k::T, points; singular_order::Int=4)
     q = Complex{T}[Complex{T}(1 + mesh.centroids[face][3]) for face in eachindex(mesh.faces), _ in 1:1]
     system = assemble_burton_miller_neumann_system_cpu(
         mesh, p1, dp0, q, k, rule; singular_order=singular_order, symmetry_mode=symmetry, large_panels=plan,
+        regular_kernel=kernel, singular_kernel=kernel,
         identity_p1_p1=assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :p1; symmetry_mode=symmetry),
         identity_p1_dp0=assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :dp0; symmetry_mode=symmetry),
     )
