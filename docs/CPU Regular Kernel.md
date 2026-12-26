@@ -63,7 +63,12 @@ trial elements. LLVM chooses the vector width; no SIMD package is used and no
 dependency is added. Threading is unchanged: coloured test elements, with one
 scratch buffer per chunk of a colour group.
 
-The loop has no branch and no call, which needs three departures from the
+The fused Burton-Miller kernel splits that loop into geometry, `sincos` and
+accumulation, which lets the processor overlap successive vectors, and computes
+right-hand-side terms only for blocks with a driven panel. The four-operator
+kernel measured no gain from the split and keeps one loop.
+
+The loops have no branch and no call, which needs three departures from the
 scalar arithmetic:
 
 - `sincos` is a branch-free polynomial: three-part Cody-Waite reduction by

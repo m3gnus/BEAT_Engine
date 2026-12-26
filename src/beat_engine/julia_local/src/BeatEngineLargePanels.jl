@@ -218,7 +218,8 @@ _beat_cpu_negated(quad::BeatCpuRegularQuadratureData) =
 
 function _beat_cpu_negated(soa::BeatCpuRegularSoA{T}) where {T<:AbstractFloat}
     return BeatCpuRegularSoA{T}(soa.indices, soa.n, soa.px, soa.py, soa.pz, soa.nx, soa.ny, soa.nz,
-        soa.area, soa.curl, soa.p1_dofs, soa.dp0_dofs, soa.basis, -soa.weights)
+        soa.area, soa.curl, soa.p1_dofs, soa.dp0_dofs, soa.basis, -soa.weights,
+        soa.scatter, soa.at_vertex)
 end
 
 function _beat_cpu_panel_quadrature(mesh::BoundaryMesh{T}, plan::LargePanelPlan{T}, base_quadrature) where {T<:AbstractFloat}
