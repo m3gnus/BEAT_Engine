@@ -1024,10 +1024,46 @@ end
 
 # One dictionary per frequency and excitation. Populate the eligible batch on
 # its first output; weighted outputs and unsupported kernels use their own call.
+"""
+Per-element normalised wall admittance and the infinite-baffle aperture from
+the solver options, or `nothing` for either:
+
+  boundary_admittance          boundary ID => rho c / Z, a number or [re, im]
+  infinite_baffle_boundary_id  the boundary closing the horn's mouth
+
+A positive real admittance absorbs; 1 matches the medium at normal incidence.
+"""
+function exterior_boundary_options(options, tag_by_id, mesh, symmetry_mode, ::Type{T}) where {T}
+    tag_of(id) = get(tag_by_id, String(id)) do
+        error("Solver options name unknown exterior boundary $(repr(id)).")
+    end
+    admittance = nothing
+    entries = get(options, "boundary_admittance", nothing)
+    if entries !== nothing && !isempty(entries)
+        admittance = zeros(Complex{T}, length(mesh.faces))
+        for (id, raw) in entries
+            value = raw isa AbstractVector ? Complex{T}(T(raw[1]), T(raw[2])) : Complex{T}(raw)
+            isfinite(value) && real(value) >= 0 || error(
+                "Admittance of boundary $(repr(id)) must be finite with a non-negative real part.",
+            )
+            admittance[findall(==(tag_of(id)), mesh.physical_tags)] .= value
+        end
+    end
+    mouth = get(options, "infinite_baffle_boundary_id", nothing)
+    mouth === nothing && return (admittance=admittance, aperture=nothing, baffle=nothing)
+    aperture = findall(==(tag_of(mouth)), mesh.physical_tags)
+    return (admittance=admittance, aperture=aperture, baffle=validate_baffle_aperture(mesh, aperture, symmetry_mode))
+end
+
 function exterior_output_fields!(fields, output_id, points_by_output, mesh, pressure, neumann,
                                  wavenumber, cache, backend, field_batch, metal_field_batch;
-                                 cpu_kernel=:scalar, metal_field_points=nothing)
+                                 cpu_kernel=:scalar, metal_field_points=nothing, boundary_options=nothing)
     haskey(fields, output_id) && return fields[output_id]
+    if boundary_options !== nothing && boundary_options.aperture !== nothing
+        return fields[output_id] = evaluate_baffle_field_cpu(
+            points_by_output[output_id], mesh, boundary_options.aperture, boundary_options.baffle,
+            neumann, wavenumber, cache; kernel=cpu_kernel)
+    end
     if metal_field_batch !== nothing && haskey(metal_field_batch.indices, output_id)
         evaluated = evaluate_galerkin_field_metal_outputs(
             metal_field_batch.point_sets, pressure, neumann, wavenumber, cache;
@@ -1140,6 +1176,11 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
         unbounded_region,
         symmetry_mode,
         FloatType,
+    )
+    boundary_options = exterior_boundary_options(
+        options, bem_domain.boundary_tag_by_id, mesh, symmetry_mode, FloatType)
+    boundary_options.admittance === nothing && boundary_options.aperture === nothing || direct_cpu_assembly || error(
+        "boundary_admittance and infinite_baffle_boundary_id need the CPU backend with direct_system assembly.",
     )
     mesh_setup_s = (time_ns() - mesh_setup_started) / 1.0e9
     p1_space = build_p1_space(mesh)
@@ -1366,19 +1407,28 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
             dense_solve_report = nothing
             if direct_cpu_assembly
                 assembly_started = time_ns()
+                neumann_columns = reduce(hcat, neumann_values)
+                # Into an absorbing wall: dp/dn = -i k admittance p for exp(-i omega t).
+                wall_ratio = boundary_options.admittance === nothing ? nothing :
+                    boundary_options.admittance .* Complex{FloatType}(0, -BeatEngineCore.outgoing_wavenumber(wavenumber))
                 cpu_direct_system = assemble_burton_miller_neumann_system_cpu(
-                    mesh, p1_space, dp0_space, reduce(hcat, neumann_values), wavenumber, rule;
+                    mesh, p1_space, dp0_space, neumann_columns, wavenumber, rule;
                     identity_p1_p1=selected_identity[1], identity_p1_dp0=selected_identity[2],
                     singular_order=singular_order, singular_cache=singular_cache,
                     cpu_cache=selected_cpu_cache, symmetry_mode=symmetry_mode,
                     regular_kernel=cpu_regular_kernel, singular_kernel=cpu_singular_kernel,
                     large_panels=large_panels, far_pairs=cpu_far_pairs,
                     formulation=formulation, complex_k_shift=complex_k_shift,
+                    wall_ratio=wall_ratio, aperture=boundary_options.aperture,
                 )
                 assembly_s = (time_ns() - assembly_started) / 1.0e9
                 solve_started = time_ns()
                 pressure, dense_solve_report = solve_burton_miller_neumann_system_cpu_with_report(cpu_direct_system; method=:lu)
                 pressures = [copy(column) for column in eachcol(pressure)]
+                if wall_ratio !== nothing || boundary_options.aperture !== nothing
+                    neumann_values = collect.(eachcol(beat_cpu_total_neumann(
+                        cpu_direct_system, pressure, neumann_columns, p1_space, dp0_space, wall_ratio)))
+                end
                 metal_solve_method = dense_solve_report.method
                 solve_s = (time_ns() - solve_started) / 1.0e9
             elseif direct_cuda_assembly
@@ -1487,7 +1537,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                             field_points_by_output, mesh, pressure, neumann, wavenumber,
                             selected_field_cache, backend, field_batch, metal_field_batch;
                             cpu_kernel=exterior_cpu_field_kernel(backend),
-                            metal_field_points=metal_field_points))
+                            metal_field_points=metal_field_points, boundary_options=boundary_options))
                     end
                     push!(
                         quantities,
@@ -1576,6 +1626,8 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 "burton_miller_assembly" => assembly_mode,
                 "cpu_regular_kernel" => backend == :cpu ? String(cpu_regular_kernel) : nothing,
                 "formulation" => String(formulation),
+                "infinite_baffle" => boundary_options.aperture !== nothing,
+                "absorbing_walls" => boundary_options.admittance !== nothing,
                 "complex_k_shift" => formulation === :complex_k ? complex_k_shift : nothing,
                 "cpu_far_pairs" => backend == :cpu ? cpu_far_pairs : nothing,
                 "cpu_singular_kernel" => backend == :cpu ? String(cpu_singular_kernel) : nothing,
