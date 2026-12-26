@@ -446,3 +446,44 @@ end
         end
     end
 end
+
+# The fused kernel skips right-hand-side work for blocks with no driven panel.
+@testset "CPU SIMD sparse drives" begin
+    block = BeatEngineCore._BEAT_CPU_REGULAR_BLOCK_SIZE
+    for T in (Float32, Float64)
+        mesh = _beat_cpu_simd_test_mesh(T, :off)
+        p1, dp0 = build_p1_space(mesh), build_dp0_space(mesh)
+        elements = BeatEngineCore._beat_cpu_element_data(mesh, p1, dp0)
+        quadrature = BeatEngineCore._beat_cpu_regular_quadrature_data(mesh, triangle_rule(T, 4))
+        indices = collect(1:(3 * block + 30))
+        soa = BeatEngineCore.BeatCpuRegularSoA(elements, quadrature, indices)
+        k, coupling, test_index = T(30), Complex{T}(0, 1) / T(30), 5
+        function kernels(q)
+            lhs = zeros(Complex{T}, p1.global_dof_count, p1.global_dof_count)
+            rhs = zeros(Complex{T}, p1.global_dof_count, size(q, 2))
+            scalar_lhs, scalar_rhs = copy(lhs), copy(rhs)
+            BeatEngineCore._beat_cpu_bm_regular_test_simd!(
+                lhs, rhs, q, elements[test_index], quadrature[test_index], elements, soa, k, coupling,
+                BeatEngineCore.BeatCpuRegularScratch{T}(block), true,
+            )
+            BeatEngineCore._beat_cpu_bm_regular_test!(
+                scalar_lhs, scalar_rhs, q, elements, test_index, indices, k, quadrature, coupling,
+            )
+            return permutedims(lhs), rhs, scalar_lhs, scalar_rhs
+        end
+        tol = T === Float32 ? 2f-6 : 1e-13
+        q = zeros(Complex{T}, dp0.global_dof_count, 3)
+        still = kernels(q)
+        @test all(iszero, still[2])
+        # Drive 2 only, in the second block and the short last one.
+        q[block + 7, 2] = Complex{T}(1, -2)
+        q[3 * block + 29, 2] = Complex{T}(3, 1)
+        lhs, rhs, scalar_lhs, scalar_rhs = kernels(q)
+        _beat_cpu_simd_test_entrywise(lhs, scalar_lhs, tol)
+        _beat_cpu_simd_test_entrywise(rhs, scalar_rhs, tol)
+        @test lhs == still[1]
+        @test all(iszero, rhs[:, [1, 3]]) && any(!iszero, rhs[:, 2])
+        q[block + 7, 2] = Complex{T}(NaN, 0)
+        @test any(isnan, kernels(q)[2])
+    end
+end
