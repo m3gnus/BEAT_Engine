@@ -75,7 +75,7 @@ scalar arithmetic:
   [0, 2500] rad is 0.78 `eps(T)`, against Base's 0.25 (Float32) and 0.39
   (Float64).
 - A coincident point pair is masked (`inv_radius = 0`) instead of skipped, and
-  an adjacent trial element gets a zero Jacobian and is not scattered.
+  an adjacent trial element gets a zero Jacobian and adds zeros.
 - The basis expansion is summed over trial points first and the outer product
   with the test basis is taken afterwards.
 

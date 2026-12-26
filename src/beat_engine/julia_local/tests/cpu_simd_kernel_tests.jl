@@ -487,3 +487,64 @@ end
         @test any(isnan, kernels(q)[2])
     end
 end
+
+# Shared vertices and touching elements on both sides of a block boundary.
+@testset "CPU SIMD block scatter" begin
+    block = BeatEngineCore._BEAT_CPU_REGULAR_BLOCK_SIZE
+    for T in (Float32, Float64)
+        mesh = _beat_cpu_simd_test_mesh(T, :off)
+        p1, dp0 = build_p1_space(mesh), build_dp0_space(mesh)
+        elements = BeatEngineCore._beat_cpu_element_data(mesh, p1, dp0)
+        quadrature = BeatEngineCore._beat_cpu_regular_quadrature_data(mesh, triangle_rule(T, 2))
+        test_index = 40
+        touching = [i for i in eachindex(mesh.faces) if !isdisjoint(mesh.faces[i], mesh.faces[test_index])]
+        others = setdiff(eachindex(mesh.faces), touching)
+        half = length(touching) ÷ 2
+        indices = [others[1:(block - half)]; touching; others[(block - half + 1):(block + 60)]]
+        k, coupling = T(30), Complex{T}(0, 1) / T(30)
+        n = p1.global_dof_count
+        q = Complex{T}[Complex{T}(sin(T(i)), 1) for i in 1:dp0.global_dof_count, _ in 1:1]
+        fused(data) = begin
+            matrix, vector = zeros(Complex{T}, n, n), zeros(Complex{T}, n, 1)
+            BeatEngineCore._beat_cpu_bm_regular_test_simd!(
+                matrix, vector, q, data[test_index], quadrature[test_index], data,
+                BeatEngineCore.BeatCpuRegularSoA(data, quadrature, indices), k, coupling,
+                BeatEngineCore.BeatCpuRegularScratch{T}(block), true,
+            )
+            permutedims(matrix), vector
+        end
+        operators(data) = begin
+            out = (zeros(Complex{T}, n, dp0.global_dof_count), zeros(Complex{T}, n, n),
+                   zeros(Complex{T}, n, dp0.global_dof_count), zeros(Complex{T}, n, n))
+            BeatEngineCore._beat_cpu_accumulate_regular_test_simd!(
+                out..., data[test_index], quadrature[test_index], data,
+                BeatEngineCore.BeatCpuRegularSoA(data, quadrature, indices), k,
+                BeatEngineCore.BeatCpuOperatorRegularScratch{T}(block), true,
+            )
+            (out[1], permutedims(out[2]), out[3], permutedims(out[4]))
+        end
+        scalar_lhs, scalar_rhs = zeros(Complex{T}, n, n), zeros(Complex{T}, n, 1)
+        BeatEngineCore._beat_cpu_bm_regular_test!(
+            scalar_lhs, scalar_rhs, q, elements, test_index, indices, k, quadrature, coupling,
+        )
+        scalar = (zeros(Complex{T}, n, dp0.global_dof_count), zeros(Complex{T}, n, n),
+                  zeros(Complex{T}, n, dp0.global_dof_count), zeros(Complex{T}, n, n))
+        BeatEngineCore._beat_cpu_accumulate_regular_test!(scalar..., elements, test_index, indices, k, quadrature)
+        tol = T === Float32 ? 2f-6 : 1e-13
+        lhs, rhs = fused(elements)
+        _beat_cpu_simd_test_entrywise(lhs, scalar_lhs, tol)
+        _beat_cpu_simd_test_entrywise(rhs, scalar_rhs, tol)
+        for (actual, expected) in zip(operators(elements), scalar)
+            _beat_cpu_simd_test_entrywise(actual, expected, tol)
+        end
+        # A touching sliver's non-finite curl must stay out of the shared entries.
+        damaged = copy(elements)
+        source = elements[last(setdiff(touching, test_index))]
+        damaged[last(setdiff(touching, test_index))] = BeatEngineCore.BeatCpuElementData(
+            source.face, source.vertices, source.normal, map(c -> c .* T(Inf), source.curls),
+            source.p1_dofs, source.dp0_dof, source.area,
+        )
+        @test fused(damaged)[1] == lhs
+        @test all(isfinite, operators(damaged)[4])
+    end
+end
