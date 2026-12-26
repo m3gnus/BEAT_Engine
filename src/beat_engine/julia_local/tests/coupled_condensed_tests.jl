@@ -1302,6 +1302,13 @@ end
             for op in (:single_layer, :double_layer, :adjoint_double_layer, :hypersingular)
                 @test entrywise_assembly_matches(getproperty(selected, op), getproperty(forked_cached, op))
             end
+            # Exactly the assembly asked for, so a dropped selection cannot pass on tolerance.
+            exact = kernel === :scalar ? forked_cached : assemble_regular_galerkin_operators(
+                mesh, p1, dp0, k, rule; skip_singular=false, singular_order=2, backend=:cpu,
+                singular_cache=singular_cache, cpu_cache=cache, symmetry_mode=symmetry, cpu_regular_kernel=kernel,
+            )
+            @test all(getproperty(selected, op) == getproperty(exact, op)
+                      for op in (:single_layer, :double_layer, :adjoint_double_layer, :hypersingular))
         end
         for op in (:single_layer, :double_layer, :adjoint_double_layer, :hypersingular)
             if symmetry == :off
