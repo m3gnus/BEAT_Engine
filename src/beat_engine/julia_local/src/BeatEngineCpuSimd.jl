@@ -149,9 +149,47 @@ struct BeatCpuRegularScratch{T}
     lim::Matrix{T}
     rre::Matrix{T}
     rim::Matrix{T}
+    # One quadrature-point pair across the block; see _beat_cpu_green_block!.
+    inv_r::Vector{T}
+    phase::Vector{T}
+    td::Vector{T}
+    wgr::Vector{T}
+    wgi::Vector{T}
 end
 BeatCpuRegularScratch{T}(b::Int) where {T} = BeatCpuRegularScratch{T}(zeros(T, b), zeros(T, b), zeros(T, b, 3), zeros(T, b, 3),
-    zeros(T, b), zeros(T, b), zeros(T, b), zeros(T, b), zeros(T, b, 9), zeros(T, b, 9), zeros(T, b, 3), zeros(T, b, 3))
+    zeros(T, b), zeros(T, b), zeros(T, b), zeros(T, b), zeros(T, b, 9), zeros(T, b, 9), zeros(T, b, 3), zeros(T, b, 3),
+    zeros(T, b), zeros(T, b), zeros(T, b), zeros(T, b), zeros(T, b))
+
+# One test point against trial point `sq` of a block: the weighted Green's
+# function, 1/r and the trial normal derivative of r, into the scratch. This and
+# the callers' accumulation are separate short loops because a single loop is one
+# dependency chain too long for the processor to overlap successive vectors, with
+# more live constants than there are vector registers. The arithmetic is the same.
+@inline function _beat_cpu_green_block!(
+    scratch::BeatCpuRegularScratch{T}, ssoa::BeatCpuRegularSoA{T}, x, sq::Int, w0::T, k::T, inv4pi::T, off::Int, m::Int,
+) where {T<:AbstractFloat}
+    (; jac, inv_r, phase, td, wgr, wgi) = scratch
+    spx, spy, spz, snx, sny, snz = ssoa.px, ssoa.py, ssoa.pz, ssoa.nx, ssoa.ny, ssoa.nz
+    x1, x2, x3 = x
+    @inbounds @simd ivdep for j in 1:m
+        jj = off + j
+        rx = spx[jj, sq] - x1
+        ry = spy[jj, sq] - x2
+        rz = spz[jj, sq] - x3
+        r2 = muladd(rx, rx, muladd(ry, ry, rz * rz))
+        ir = ifelse(r2 > zero(T), inv(sqrt(r2)), zero(T))
+        inv_r[j] = ir
+        phase[j] = k * (r2 * ir)
+        td[j] = muladd(rx, snx[jj], muladd(ry, sny[jj], rz * snz[jj])) * ir
+    end
+    @inbounds @simd ivdep for j in 1:m
+        sine, cosine = _beat_cpu_fast_sincos(phase[j])
+        sc = inv_r[j] * inv4pi * (w0 * jac[j])
+        wgr[j] = cosine * sc
+        wgi[j] = sine * sc
+    end
+    return nothing
+end
 
 function _beat_cpu_bm_regular_test_simd!(
     lhs, rhs, q_neumann, test_data::BeatCpuElementData{T}, test_quad::BeatCpuRegularQuadratureData{T},
@@ -167,6 +205,7 @@ function _beat_cpu_bm_regular_test_simd!(
     inv4pi = inv(T(4) * T(pi))
     area4 = T(4) * test_data.area
     (; jac, kn, are, aim, rsr, rsi, cre, cim, lre, lim, rre, rim) = scratch
+    inv_rs, tds, wgrs, wgis = scratch.inv_r, scratch.td, scratch.wgr, scratch.wgi
     spx, spy, spz, snx, sny, snz = ssoa.px, ssoa.py, ssoa.pz, ssoa.nx, ssoa.ny, ssoa.nz
     @inbounds for j0 in 1:block:n
         m = min(block, n - j0 + 1)
@@ -175,6 +214,11 @@ function _beat_cpu_bm_regular_test_simd!(
             adjacent = skip_adjacent && elements_are_adjacent(test_data.face, trial_elements[ssoa.indices[off + j]].face)
             jac[j] = adjacent ? zero(T) : area4 * ssoa.area[off + j]
             kn[j] = k2 * (tnx * snx[off + j] + tny * sny[off + j] + tnz * snz[off + j])
+        end
+        # Most panels of a mesh are rigid, and only driven ones reach the right-hand side.
+        driven = false
+        for drive in axes(q_neumann, 2), j in 1:m
+            driven |= !iszero(q_neumann[ssoa.dp0_dofs[off + j], drive])
         end
         fill!(lre, zero(T)); fill!(lim, zero(T)); fill!(rre, zero(T)); fill!(rim, zero(T))
         fill!(cre, zero(T)); fill!(cim, zero(T))
@@ -185,30 +229,28 @@ function _beat_cpu_bm_regular_test_simd!(
             for sq in 1:nq
                 w0 = tw * ssoa.weights[sq]
                 b1, b2, b3 = ssoa.basis[sq]
-                @simd ivdep for j in 1:m
+                _beat_cpu_green_block!(scratch, ssoa, test_quad.points[tq], sq, w0, k, inv4pi, off, m)
+                driven && @simd ivdep for j in 1:m
                     jj = off + j
-                    rx = spx[jj, sq] - x1
-                    ry = spy[jj, sq] - x2
-                    rz = spz[jj, sq] - x3
-                    r2 = muladd(rx, rx, muladd(ry, ry, rz * rz))
-                    inv_r = ifelse(r2 > zero(T), inv(sqrt(r2)), zero(T))
-                    sine, cosine = _beat_cpu_fast_sincos(k * (r2 * inv_r))
-                    w = w0 * jac[j]
-                    sc = inv_r * inv4pi * w
-                    wgr = cosine * sc
-                    wgi = sine * sc
-                    # weighted grad_scale = weighted green * (-1/r + i k)
-                    hr = -(wgr * inv_r) - wgi * k
-                    hi = wgr * k - wgi * inv_r
-                    td = muladd(rx, snx[jj], muladd(ry, sny[jj], rz * snz[jj])) * inv_r
-                    sd = -muladd(rx, tnx, muladd(ry, tny, rz * tnz)) * inv_r
-                    knj = kn[j]
-                    lsr = -(hr * td) - knj * (cr * wgr - ci * wgi)
-                    lsi = -(hi * td) - knj * (cr * wgi + ci * wgr)
+                    wgr = wgrs[j]
+                    wgi = wgis[j]
+                    hr = -(wgr * inv_rs[j]) - wgi * k
+                    hi = wgr * k - wgi * inv_rs[j]
+                    sd = -muladd(spx[jj, sq] - x1, tnx, muladd(spy[jj, sq] - x2, tny, (spz[jj, sq] - x3) * tnz)) * inv_rs[j]
                     er = hr * sd
                     ei = hi * sd
                     rsr[j] += -wgr - (cr * er - ci * ei)
                     rsi[j] += -wgi - (cr * ei + ci * er)
+                end
+                @simd ivdep for j in 1:m
+                    wgr = wgrs[j]
+                    wgi = wgis[j]
+                    # weighted grad_scale = weighted green * (-1/r + i k)
+                    hr = -(wgr * inv_rs[j]) - wgi * k
+                    hi = wgr * k - wgi * inv_rs[j]
+                    knj = kn[j]
+                    lsr = -(hr * tds[j]) - knj * (cr * wgr - ci * wgi)
+                    lsi = -(hi * tds[j]) - knj * (cr * wgi + ci * wgr)
                     cre[j] += wgr
                     cim[j] += wgi
                     are[j, 1] = muladd(b1, lsr, are[j, 1])
@@ -228,7 +270,7 @@ function _beat_cpu_bm_regular_test_simd!(
                     lim[j, idx] = muladd(t, aim[j, col], lim[j, idx])
                 end
             end
-            for row in 1:3
+            driven && for row in 1:3
                 t = tb[row]
                 @simd ivdep for j in 1:m
                     rre[j, row] = muladd(t, rsr[j], rre[j, row])
@@ -256,7 +298,7 @@ function _beat_cpu_bm_regular_test_simd!(
         trial_dp0 = ssoa.dp0_dofs
         for row in 1:3
             grow = test_data.p1_dofs[row]
-            for drive in 1:drive_count
+            driven && for drive in 1:drive_count
                 total = zero(Complex{T})
                 for j in 1:m
                     jac[j] == zero(T) && continue
