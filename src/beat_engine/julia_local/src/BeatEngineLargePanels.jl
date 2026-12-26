@@ -434,7 +434,7 @@ itself. `_beat_cpu_bm_apply_large_panel_singular!` completes either one.
 """
 function _beat_cpu_bm_large_panel_regular!(
     lhs, rhs, q_complex, mesh::BoundaryMesh{T}, plan::LargePanelPlan{T}, passes,
-    indices, color_groups, threaded_enabled::Bool, image_transforms, k::T, coupling::Complex{T}; replace::Bool, far_pairs::Bool=false,
+    indices, color_groups, threaded_enabled::Bool, image_transforms, k::T, coupling; replace::Bool, far_pairs::Bool=false,
 ) where {T<:AbstractFloat}
     groups = threaded_enabled ? color_groups : _beat_cpu_element_color_groups(mesh, indices)
     scratch = [BeatCpuRegularScratch{T}(_BEAT_CPU_REGULAR_BLOCK_SIZE)
@@ -455,7 +455,7 @@ end
 # The touching pairs. Host arrays only: Metal hands in its shared buffers.
 function _beat_cpu_bm_apply_large_panel_singular!(
     lhs, rhs, q_complex, mesh::BoundaryMesh{T}, plan::LargePanelPlan{T}, passes, base_singular_cache,
-    indices, color_groups, threaded_enabled::Bool, image_transforms, k::T, coupling::Complex{T}, singular_rule_form,
+    indices, color_groups, threaded_enabled::Bool, image_transforms, k::T, coupling, singular_rule_form,
 ) where {T<:AbstractFloat}
     elements = passes.elements
     for order in _large_panel_singular_order_set(plan)

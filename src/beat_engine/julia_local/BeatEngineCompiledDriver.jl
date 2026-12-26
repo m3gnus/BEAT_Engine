@@ -1089,6 +1089,11 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     )
     direct_cpu_assembly = backend == :cpu && requested_assembly == "direct_system"
     cpu_regular_kernel = backend == :cpu ? BeatEngineCore.beat_cpu_regular_kernel() : :scalar
+    formulation = BeatEngineCore.beat_cpu_formulation(get(options, "formulation", "burton_miller"))
+    complex_k_shift = Float64(get(options, "complex_k_shift", BeatEngineCore.BEAT_CPU_COMPLEX_K_SHIFT))
+    formulation === :burton_miller || direct_cpu_assembly || error(
+        "The $formulation formulation needs the CPU backend with direct_system assembly.",
+    )
     cpu_far_pairs = direct_cpu_assembly && cpu_regular_kernel === :simd && BeatEngineCore.beat_cpu_far_pairs()
     cpu_singular_kernel = direct_cpu_assembly ? BeatEngineCore.beat_cpu_singular_kernel() : :scalar
     direct_cuda_assembly = backend == :cuda && requested_assembly == "direct_system"
@@ -1368,6 +1373,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                     cpu_cache=selected_cpu_cache, symmetry_mode=symmetry_mode,
                     regular_kernel=cpu_regular_kernel, singular_kernel=cpu_singular_kernel,
                     large_panels=large_panels, far_pairs=cpu_far_pairs,
+                    formulation=formulation, complex_k_shift=complex_k_shift,
                 )
                 assembly_s = (time_ns() - assembly_started) / 1.0e9
                 solve_started = time_ns()
@@ -1569,6 +1575,8 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 "formulation" => "exterior_burton_miller_neumann",
                 "burton_miller_assembly" => assembly_mode,
                 "cpu_regular_kernel" => backend == :cpu ? String(cpu_regular_kernel) : nothing,
+                "formulation" => String(formulation),
+                "complex_k_shift" => formulation === :complex_k ? complex_k_shift : nothing,
                 "cpu_far_pairs" => backend == :cpu ? cpu_far_pairs : nothing,
                 "cpu_singular_kernel" => backend == :cpu ? String(cpu_singular_kernel) : nothing,
                 "cpu_field_kernel" => backend == :cpu ? String(exterior_cpu_field_kernel(backend)) : nothing,

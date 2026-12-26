@@ -168,7 +168,7 @@ end
 
 function _beat_cpu_bm_regular_test!(
     lhs, rhs, q_neumann, elements, test_index::Int, trial_indices, k::T,
-    regular_quadrature, coupling::Complex{T},
+    regular_quadrature, coupling,
 ) where {T<:AbstractFloat}
     test_data = elements[test_index]
     test_quad = regular_quadrature[test_index]
@@ -190,7 +190,7 @@ end
 
 function _beat_cpu_bm_regular_image_test!(
     lhs, rhs, q_neumann, elements, image_elements, test_index::Int, trial_indices, k::T,
-    regular_quadrature, image_quadrature, coupling::Complex{T},
+    regular_quadrature, image_quadrature, coupling,
 ) where {T<:AbstractFloat}
     test_data = elements[test_index]
     test_quad = regular_quadrature[test_index]
@@ -210,7 +210,7 @@ function _beat_cpu_bm_regular_image_test!(
 end
 
 function _beat_cpu_bm_singular_test!(
-    lhs, rhs, q_neumann, elements, pairs, rules, k::T, coupling::Complex{T},
+    lhs, rhs, q_neumann, elements, pairs, rules, k::T, coupling,
 ) where {T<:AbstractFloat}
     for pair in pairs
         test_data = elements[pair.test_index]
@@ -236,7 +236,7 @@ end
 # runs the symmetry fixtures.
 function _beat_cpu_bm_image_singular_delta_test!(
     lhs, rhs, q_neumann, elements, image_elements, pairs, rules, k::T,
-    regular_quadrature, image_quadrature, coupling::Complex{T},
+    regular_quadrature, image_quadrature, coupling,
 ) where {T<:AbstractFloat}
     for pair in pairs
         test_data = elements[pair.test_index]
@@ -271,6 +271,9 @@ Assemble the Burton-Miller Neumann system directly on the CPU, without forming
 S, K', D or H. `q_neumann` is `dp0_dof_count x drive_count`; every drive's
 right-hand side is accumulated in the same pass.
 
+`formulation` is `:burton_miller` (default), `:standard` or `:complex_k`; see
+`BeatEngineCpuFormulation.jl`.
+
 Returns `(matrix, rhs, ...)` with `matrix` `N x N` and `rhs` `N x drives`.
 """
 function assemble_burton_miller_neumann_system_cpu(
@@ -294,6 +297,8 @@ function assemble_burton_miller_neumann_system_cpu(
     singular_kernel::Symbol=:scalar,
     large_panels=nothing,
     far_pairs::Bool=false,
+    formulation::Symbol=:burton_miller,
+    complex_k_shift::Real=BEAT_CPU_COMPLEX_K_SHIFT,
 ) where {T<:AbstractFloat}
     large_panels === nothing || !skip_singular || error("Large-panel integration corrects the singular pass; it cannot skip it.")
     _large_panel_require_singular_order(large_panels, singular_order)
@@ -317,7 +322,8 @@ function assemble_burton_miller_neumann_system_cpu(
     p1_count = p1_space.global_dof_count
     lhs = zeros(Complex{T}, p1_count, p1_count)
     rhs = zeros(Complex{T}, p1_count, drive_count)
-    coupling = burton_miller_coupling(k)
+    # Burton-Miller's i/k, or the plain pressure equation with its damping.
+    coupling = _beat_cpu_formulation(formulation, k, complex_k_shift)
     elements = cpu_cache === nothing ? _beat_cpu_element_data(mesh, p1_space, dp0_space) : cpu_cache.elements
     regular_quadrature = cpu_cache === nothing ? _beat_cpu_regular_quadrature_data(mesh, rule) : cpu_cache.regular_quadrature
     adjacent_pairs = cpu_cache === nothing ? count_adjacent_pairs(mesh, indices) : cpu_cache.adjacent_pairs
@@ -481,7 +487,9 @@ function assemble_burton_miller_neumann_system_cpu(
     end
     identity_elapsed = @elapsed begin
         lhs .+= Complex{T}(0.5) .* Complex{T}.(identity_p1_p1)
-        rhs .+= (Complex{T}.(identity_p1_dp0) * q_complex) .* (-Complex{T}(0.5) * coupling)
+        # Only the normal-derivative equation puts an identity on the right.
+        coupling isa Complex &&
+            (rhs .+= (Complex{T}.(identity_p1_dp0) * q_complex) .* (-Complex{T}(0.5) * coupling))
     end
     timing !== nothing && (timing["fused_identity_cpu"] = identity_elapsed)
 
@@ -498,6 +506,7 @@ function assemble_burton_miller_neumann_system_cpu(
         regular_kernel=regular_kernel,
         singular_kernel=singular_kernel,
         far_pairs=far_pairs,
+        formulation=formulation,
     )
 end
 

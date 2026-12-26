@@ -84,6 +84,30 @@ end
     return ifelse((q & 2) != 0, -ss, ss), ifelse(((q + 1) & 2) != 0, -cc, cc)
 end
 
+# exp for x <= 0, the decay of a damped wave. Below the smallest normal number
+# the result is held at about 1e-38 (Float32) or 1e-308 (Float64).
+@inline function _beat_cpu_fast_exp(x::Float32)
+    y = max(x, -87.0f0)
+    n = round(y * 1.442695f0)
+    r = muladd(n, -0.693359375f0, y)
+    r = muladd(n, 2.12194440f-4, r)
+    p = muladd(r, muladd(r, muladd(r, muladd(r, muladd(r, muladd(r, 1.3888889f-3, 8.3333333f-3), 4.1666668f-2),
+        1.6666667f-1), 0.5f0), 1.0f0), 1.0f0)
+    return p * reinterpret(Float32, (unsafe_trunc(Int32, n) + Int32(127)) << 23)
+end
+
+@inline function _beat_cpu_fast_exp(x::Float64)
+    y = max(x, -708.0)
+    n = round(y * 1.4426950408889634)
+    r = muladd(n, -0.693145751953125, y)
+    r = muladd(n, -1.42860682030941723212e-6, r)
+    p = 1 / 479001600
+    for c in (1 / 39916800, 1 / 3628800, 1 / 362880, 1 / 40320, 1 / 5040, 1 / 720, 1 / 120, 1 / 24, 1 / 6, 0.5, 1.0, 1.0)
+        p = muladd(r, p, c)
+    end
+    return p * reinterpret(Float64, (unsafe_trunc(Int64, n) + 1023) << 52)
+end
+
 # Where a block's matrix entries go. Neighbouring elements share P1 dofs, so each
 # distinct dof's entries are summed in the block's scratch and written once.
 # Entry `positions[e]` is element + 3 * block * (column - 1), the offset of test
@@ -648,7 +672,7 @@ end
 function _beat_cpu_bm_regular_simd_pass!(
     lhs, rhs, q_neumann, mesh, elements::Vector{BeatCpuElementData{T}}, regular_quadrature,
     indices, color_groups, threaded_enabled::Bool, image_transforms, cpu_cache,
-    k::T, coupling::Complex{T}; far_pairs::Bool=false,
+    k::T, coupling; far_pairs::Bool=false,
 ) where {T<:AbstractFloat}
     far = far_pairs ? BeatCpuFarPairs(elements, regular_quadrature, indices, abs(k)) : nothing
     # Keep regular scatter order identical when threading is disabled.

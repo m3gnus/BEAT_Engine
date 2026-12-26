@@ -939,6 +939,8 @@ function solve_request_impl(request)
     regular_quadrature_mode = regular_quadrature_mode_from_config(config, beat_backend)
     # Selected here, once per request, and handed to the CPU assembly only.
     cpu_regular_kernel = BeatEngineCore.beat_cpu_regular_kernel()
+    formulation = BeatEngineCore.beat_cpu_formulation(get_value(config, "formulation", "burton_miller"))
+    complex_k_shift = Float64(get_value(config, "complex_k_shift", BeatEngineCore.BEAT_CPU_COMPLEX_K_SHIFT))
     cpu_far_pairs = cpu_regular_kernel === :simd && BeatEngineCore.beat_cpu_far_pairs()
     rule = triangle_rule(FloatType, base_regular_order)
     cpu_field_cache = build_field_evaluation_cache(mesh, rule; symmetry_mode=Symbol(symmetry_mode))
@@ -967,6 +969,9 @@ function solve_request_impl(request)
         (beat_backend != :metal || (metal_assembly_mode != :host_staged &&
             BeatEngineCore._normalized_metal_singular_mode() == :native &&
             BeatEngineCore._normalized_metal_regular_kernel_mode() == :pair_gather))
+    formulation === :burton_miller || (beat_backend == :cpu && fused_burton_miller) || error(
+        "The $formulation formulation needs the CPU backend's fused assembly, without near corrections.",
+    )
     singular_cache = build_singular_correction_cache(mesh, singular_order)
     near_selection = near_correction_selection(config, mesh, Symbol(symmetry_mode))
     near_correction_cache = nothing
@@ -1302,6 +1307,8 @@ function solve_request_impl(request)
                         singular_kernel=BeatEngineCore.beat_cpu_singular_kernel(),
                         large_panels=large_panels,
                         far_pairs=cpu_far_pairs,
+                        formulation=formulation,
+                        complex_k_shift=complex_k_shift,
                     )
                 assembly_payload = (kind=:fused, system=fused_system, q_columns=fused_q_columns)
             else
@@ -1531,6 +1538,8 @@ function solve_request_impl(request)
                     "regular_quadrature_order" => quadrature_selection.order,
                     large_panel_diagnostics(large_panel_status)...,
                     "cpu_regular_kernel" => beat_backend == :cpu ? String(cpu_regular_kernel) : nothing,
+                    "formulation" => String(formulation),
+                    "complex_k_shift" => formulation === :complex_k ? complex_k_shift : nothing,
                     "cpu_far_pairs" => beat_backend == :cpu ? fused_burton_miller && cpu_far_pairs : nothing,
                     "cpu_singular_kernel" => assembly_payload.kind === :fused && beat_backend == :cpu ?
                         String(assembly_payload.system.singular_kernel) : nothing,
