@@ -8,7 +8,7 @@ kernels. `BLAB_BEAT_CPU_REGULAR_KERNEL` selects it; the default is `simd`.
 | `simd` | `src/BeatEngineCpuSimd.jl`: trial elements batched in a structure-of-arrays layout, inner loop vectorised by LLVM |
 | `scalar` | the original per-pair kernels in `BeatEngineCpuAssembly.jl` and `BeatEngineCpuBurtonMiller.jl` |
 
-Each frequency's source-request diagnostics report `cpu_regular_kernel` (`null`
+Each frequency's source-request, compiled exterior and coupled diagnostics report `cpu_regular_kernel` (`null`
 on every other backend).
 
 ## Regular quadrature mode
@@ -29,8 +29,12 @@ Panels too large electrically for the base rule get their own: see
 
 ## What it changes, and what it cannot
 
-Only the CPU source-request driver (`BeatEngineDriver.jl`) selects it, for both
-its fused Burton-Miller path and its four-operator path (`BLAB_BEAT_FUSED_BM=0`).
+These CPU solves select it:
+
+- source requests and compiled exterior solves, on both the fused Burton-Miller
+  path and the four-operator path (`BLAB_BEAT_FUSED_BM=0`);
+- the BEM stage of coupled FEM-BEM(-LEM) solves, monolithic and condensed. The
+  condensed solver's own fused-image assembly remains its scalar path.
 
 Every library function defaults to the scalar kernel:
 `assemble_burton_miller_neumann_system_cpu(...; regular_kernel=:scalar)`,
@@ -42,11 +46,8 @@ for bit what they were:
 - CUDA, ROCm and Metal assembly, including the Metal and ROCm host-staged
   paths, which call the CPU assembly directly;
 - the CPU references the accelerator validators compare against;
-- every compiled-system solve in `coupled_solver.jl`: exterior-only systems and
-  coupled FEM-BEM(-LEM), monolithic and condensed, on any BEM backend, CPU
-  included. Opting the exterior-only CPU path in is one keyword
-  (`cpu_regular_kernel=beat_cpu_regular_kernel()`), left out until it has been
-  benchmarked on that path;
+- Deploy's CPU solve;
+- coupled solves whose BEM stage runs on an accelerator;
 - singular, image-singular and near-pair corrections, which keep the scalar
   Duffy kernels under either setting.
 

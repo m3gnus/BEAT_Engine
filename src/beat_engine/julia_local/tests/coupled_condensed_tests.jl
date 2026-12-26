@@ -1295,6 +1295,14 @@ end
             skip_singular=false, singular_order=2,
             singular_cache=singular_cache, cpu_cache=cache, symmetry_mode=symmetry,
         )
+        # The kernel the driver selects by default, through the solver's own BEM stage.
+        prepared = (; p1, dp0, rule, singular_cache, cpu_assembly_cache=cache, symmetry_mode=symmetry, bem_backend=:cpu)
+        for kernel in (:scalar, :simd)
+            selected = BeatEngineCoupledCondensed._assemble_condensed_bem_operators(mesh, prepared, k, 2; cpu_regular_kernel=kernel)
+            for op in (:single_layer, :double_layer, :adjoint_double_layer, :hypersingular)
+                @test entrywise_assembly_matches(getproperty(selected, op), getproperty(forked_cached, op))
+            end
+        end
         for op in (:single_layer, :double_layer, :adjoint_double_layer, :hypersingular)
             if symmetry == :off
                 @test entrywise_assembly_matches(getproperty(forked_cached, op), getproperty(shared_cached, op))
