@@ -2,7 +2,7 @@
 function validate_compiled_ground_domain!(
     mesh, symmetry_mode; min_clearance_m::Real=0.0, tolerance::Real=1.0e-6,
 )
-    symmetry_mode == :ground || return nothing
+    BeatEngineCore.has_ground_plane(symmetry_mode) || return nothing
     isfinite(min_clearance_m) && min_clearance_m >= 0 || error(
         "ground_plane_min_clearance_m must be finite and non-negative."
     )
@@ -34,7 +34,7 @@ end
 
 """Keep the physical FEM region above the image plane in coupled ground solves."""
 function validate_compiled_ground_volume!(mesh, symmetry_mode; tolerance::Real=1.0e-6)
-    symmetry_mode == :ground || return nothing
+    BeatEngineCore.has_ground_plane(symmetry_mode) || return nothing
     isempty(mesh.vertices) && error("Rigid-ground symmetry requires a nonempty FEM volume mesh.")
     minimum_y = minimum(Float64(vertex[2]) for vertex in mesh.vertices)
     minimum_y >= -tolerance || error(
@@ -51,7 +51,7 @@ exterior_motion_factor(excitation, normal, ::Type{T}) where {T<:AbstractFloat} =
 
 """Radiation impedance scales by real symmetry copies, not image sources."""
 physical_radiator_count(symmetry_mode) =
-    symmetry_mode == :ground ? 1 : symmetry_reduction_factor(symmetry_mode)
+    BeatEngineCore.physical_copy_count(symmetry_mode)
 
 function exterior_component_impedance(mesh, pressure, excitation, symmetry_mode, ::Type{T}) where {T<:AbstractFloat}
     return exterior_component_force(mesh, pressure, excitation, physical_radiator_count(symmetry_mode), T)

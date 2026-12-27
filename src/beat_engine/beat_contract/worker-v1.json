@@ -49,7 +49,8 @@
     "cpu": [
       "formulation",
       "boundary_admittance",
-      "infinite_baffle_boundary_id"
+      "infinite_baffle_boundary_id",
+      "x_ground"
     ]
   },
   "coupled_exterior_source_profiles": [

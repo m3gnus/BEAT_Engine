@@ -626,7 +626,7 @@ function aggregate_bem_region(meshes, region, boundaries, ::Type{T}) where {T<:A
 end
 
 function validate_volume_symmetry_fundamental_domain!(mesh, symmetry_mode; tolerance)
-    active_axes = symmetry_mode == :x ? (1,) : symmetry_mode == :xy ? (1, 2) : ()
+    active_axes = BeatEngineCore.symmetry_active_axes(symmetry_mode)
     for axis in active_axes
         minimum_coordinate, vertex_index = findmin(vertex[axis] for vertex in mesh.vertices)
         minimum_coordinate >= -tolerance || error(
@@ -776,8 +776,8 @@ function exterior_excitations(ports, components, boundaries, boundary_tag_by_id,
             )
             axis /= axis_scale
             axis = SVector{3,T}(axis / norm(axis))
-            for (mode, coordinate) in ((:x, 1), (:y, 2), (:xy, 1), (:xy, 2))
-                symmetry_mode == mode && abs(axis[coordinate]) > T(1e-8) && error(
+            for coordinate in BeatEngineCore.symmetry_active_axes(symmetry_mode)
+                abs(axis[coordinate]) > T(1e-8) && error(
                     "Rigid-translation source motion_axis must lie in the physical symmetry planes.",
                 )
             end
@@ -1031,6 +1031,8 @@ function refuse_exterior_bem_options(options)
         error("boundary_admittance requires an exterior system.")
     get(options, "infinite_baffle_boundary_id", nothing) === nothing ||
         error("infinite_baffle_boundary_id requires an exterior system.")
+    lowercase(strip(String(get(options, "symmetry", "off")))) == "x_ground" &&
+        error("x_ground symmetry requires an exterior system.")
     return nothing
 end
 
@@ -1166,6 +1168,9 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
         metal_direct_assembly_available()
     assembly_mode = direct_cpu_assembly || direct_cuda_assembly || direct_metal_assembly ? "direct_system" : "operator_matrices"
     symmetry_mode = BeatEngineCore.normalized_symmetry_mode(get(options, "symmetry", "off"))
+    symmetry_mode === :x_ground && (backend != :cpu || has_transducers) && error(
+        "x_ground symmetry needs the CPU backend and prescribed-velocity sources.",
+    )
     sound_speed = FloatType(unbounded_region["sound_speed_m_per_s"])
     density = FloatType(unbounded_region["density_kg_per_m3"])
     sound_speed > zero(FloatType) && density > zero(FloatType) || error(

@@ -25,7 +25,7 @@ patch's centre and cavity-inward normal, and the distance that counts as on it.
 function validate_baffle_aperture(mesh::BoundaryMesh{T}, aperture, symmetry_mode=:off) where {T<:AbstractFloat}
     isempty(aperture) && error("The baffle aperture has no elements.")
     normalized_mode = normalized_symmetry_mode(symmetry_mode)
-    normalized_mode === :ground && error("An infinite baffle cannot be combined with a ground plane.")
+    has_ground_plane(normalized_mode) && error("An infinite baffle cannot be combined with a ground plane.")
     is_aperture = falses(length(mesh.faces))
     is_aperture[aperture] .= true
     weighted = sum(Float64.(mesh.normals[e]) .* Float64(mesh.areas[e]) for e in aperture)

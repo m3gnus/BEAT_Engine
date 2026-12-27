@@ -60,10 +60,10 @@ function quarter_tube(::Type{T}; around=4, across=4, rings=range(-LENGTH, 0; len
     return BoundaryMesh(vertices, faces, tags)
 end
 
-function reflected_tube(quarter::BoundaryMesh{T}) where {T}
+function reflected_tube(quarter::BoundaryMesh{T}, copies=((1, 1), (1, -1), (-1, 1), (-1, -1))) where {T}
     vertices, faces, tags = SVector{3,T}[], NTuple{3,Int}[], Int[]
     index = Dict{NTuple{3,Int},Int}()
-    for sx in (1, -1), sy in (1, -1)
+    for (sx, sy) in copies
         mapped = [get!(index, round.(Int, (v[1] * sx, v[2] * sy, v[3]) .* 1e7)) do
             push!(vertices, SVector{3,T}(v[1] * sx, v[2] * sy, v[3]))
             length(vertices)
@@ -239,10 +239,34 @@ end
     @test relative(planned, fine) < 5e-3
 end
 
+# Outward tubes standing 0.1 above the ground: the X >= 0 half, and the whole.
+function tubes_above_ground(::Type{T}) where {T}
+    quarter = quarter_tube(T)
+    half = reflected_tube(quarter, ((1, 1), (1, -1)))
+    raise(m) = BoundaryMesh([v + SVector{3,T}(0, 0.15, 0) for v in m.vertices], [(a, c, b) for (a, b, c) in m.faces], m.physical_tags)
+    return raise(half), raise(reflected_tube(half, ((1, 1), (-1, 1))))
+end
+
+@testset "half a tube over ground matches the whole, $formulation" for formulation in FORMULATIONS
+    half, whole = tubes_above_ground(Float64)
+    points = [SVector(0.0, 0.5, 1.0), SVector(0.7, 0.1, 0.7)]
+    solved = map((Case(half, :x_ground), Case(whole, :ground))) do case
+        s = solve(case, 6.0; formulation, singular_order=8, admittance=Dict(WALL => 0.1))
+        p = s.p
+        (p, evaluate_galerkin_field_cpu(points, case.mesh, p, s.q, 6.0, case.field_cache),
+            Core_.physical_copy_count(case.symmetry) * power(case, s, 6.0, tagged(case, PISTON)))
+    end
+    count = length(solved[1][1])
+    @test relative(solved[1][1], solved[2][1][1:count]) < 1e-4
+    @test relative(solved[1][2], solved[2][2]) < 1e-4
+    @test solved[1][3] ≈ solved[2][3] rtol = 1e-4
+end
+
 @testset "baffle geometry checks" begin
     mesh = QUARTER
     aperture = findall(==(MOUTH), mesh.physical_tags)
     @test_throws "ground plane" validate_baffle_aperture(mesh, aperture, :ground)
+    @test_throws "ground plane" validate_baffle_aperture(mesh, aperture, :x_ground)
     @test_throws "whole mouth" validate_baffle_aperture(mesh, aperture[2:end], :xy)
     @test_throws "closed" validate_baffle_aperture(mesh, aperture, :off)
     # Turned sideways, the mouth faces its own reflection across x = 0.

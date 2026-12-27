@@ -197,6 +197,8 @@ function builder_checks()
         @test build([0,0,-1], :xy, T).motion_axis == SVector{3,T}(0,0,-1)
         @test build([1,-2,3], :ground, T).motion_axis ≈ SVector{3,T}(1,-2,3)/T(sqrt(14))
         @test_throws ErrorException build([1,0,0], :x, T)
+        @test build([0,1,1], :x_ground, T).motion_axis ≈ SVector{3,T}(0, 1/sqrt(2), 1/sqrt(2))
+        @test_throws ErrorException build([1,0,1], :x_ground, T)
         # Exercise Y independently; an X violation would fail first in xy.
         @test_throws ErrorException build([0,1,0], :xy, T)
         @test_throws ErrorException build([1,0,0], :xy, T)

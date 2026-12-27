@@ -153,6 +153,8 @@ def exterior_bem_options(options: dict) -> list[str]:
         names.append("boundary_admittance")
     if options.get("infinite_baffle_boundary_id") is not None:
         names.append("infinite_baffle_boundary_id")
+    if str(options.get("symmetry", "off")).strip().lower() == "x_ground":
+        names.append("x_ground")
     return names
 
 
@@ -202,7 +204,7 @@ def _exterior_bem_options(request: dict) -> None:
         _fail(f"{path}.infinite_baffle_boundary_id", "the baffle aperture cannot also be a source or an absorbing wall")
     if any(component["kind"] == "electrodynamic_transducer" for component in system["components"]):
         _fail(f"{path}.infinite_baffle_boundary_id", "electrodynamic_transducer does not support a baffle yet")
-    if str(options.get("symmetry", "off")).strip().lower() == "ground":
+    if str(options.get("symmetry", "off")).strip().lower() in ("ground", "x_ground"):
         _fail(f"{path}.symmetry", "an infinite baffle cannot be combined with a ground plane")
 
 

@@ -69,8 +69,24 @@ def quarter_tube(around=4, across=4, along=16):
     return vertices, faces, tags
 
 
-def tube_request(**options):
-    vertices, faces, tags = quarter_tube()
+def reflected(mesh, axis):
+    """The mesh and its mirror image, sharing the vertices on the mirror plane."""
+    vertices, faces, tags = list(mesh[0]), list(mesh[1]), list(mesh[2])
+    index = {}
+    for i, vertex in enumerate(mesh[0]):
+        if vertex[axis] == 0:
+            index[i] = i
+        else:
+            index[i] = len(vertices)
+            vertices.append(tuple(-value if a == axis else value for a, value in enumerate(vertex)))
+    for (a, b, c), tag in zip(mesh[1], mesh[2]):
+        faces.append([index[a], index[c], index[b]])
+        tags.append(tag)
+    return vertices, faces, tags
+
+
+def tube_request(mesh_data=None, **options):
+    vertices, faces, tags = mesh_data or quarter_tube()
     request = json.loads((CONTRACT / "example-exterior-request.json").read_text())
     system = request["compiled_system"]
     mesh = system["meshes"][0]
@@ -114,9 +130,12 @@ def ready():
     return announcement
 
 
-@pytest.mark.parametrize("name", OPTIONS)
-def test_option_needs_an_advertising_worker(ready, name):
-    request, _ = tube_request(**{name: OPTIONS[name]})
+@pytest.mark.parametrize(
+    ("name", "options"),
+    [*((name, {name: value}) for name, value in OPTIONS.items()), ("x_ground", {"symmetry": "x_ground"})],
+)
+def test_option_needs_an_advertising_worker(ready, name, options):
+    request, _ = tube_request(**options)
     negotiate_submission(ready, request, "solve")
     cuda = copy.deepcopy(request)
     cuda["solver_options"].update(bem_backend="cuda", precision="float32")
@@ -151,6 +170,7 @@ def test_malformed_capability_is_rejected(ready, damage):
         ({"boundary_admittance": {"boundary:source": 0.1}}, "cannot also be"),
         ({"complex_k_shift": 0.01}, "requires the complex_k"),
         ({"infinite_baffle_boundary_id": "boundary:mouth", "symmetry": "ground"}, "ground plane"),
+        ({"infinite_baffle_boundary_id": "boundary:mouth", "symmetry": "x_ground"}, "ground plane"),
         ({"infinite_baffle_boundary_id": "boundary:none"}, "unknown boundary"),
         ({"infinite_baffle_boundary_id": "boundary:source"}, "cannot also be"),
     ],
@@ -230,3 +250,21 @@ def test_baffled_tube_end_to_end(worker, formulation):
     given, passed = power(mesh, arrays, 2), -power(mesh, arrays, 3)
     assert given > 0
     assert abs(passed - given) < (0.15 if formulation == "complex_k" else 0.02) * given
+
+
+def test_half_model_over_ground_matches_the_whole_end_to_end(worker):
+    half = reflected(quarter_tube(), axis=1)
+    results = []
+    for mesh, symmetry in ((half, "x_ground"), (reflected(half, axis=0), "ground")):
+        # Outward winding, standing 0.1 m above the ground.
+        raised = [(x, y + 0.15, z) for x, y, z in mesh[0]], [[a, c, b] for a, b, c in mesh[1]], mesh[2]
+        request, _ = tube_request(raised, symmetry=symmetry, singular_order=8)
+        request["outputs"].append(
+            {"id": "impedance", "quantity": "radiation_impedance", "target_ids": [], "options": {}}
+        )
+        arrays, diagnostics = solve(worker, request)
+        assert diagnostics["symmetry"] == symmetry
+        results.append(arrays)
+    for name in ("field", "impedance"):
+        for part, whole in zip(results[0][name], results[1][name], strict=True):
+            assert abs(part - whole) < 1e-4 * abs(whole)

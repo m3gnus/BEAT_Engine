@@ -460,16 +460,22 @@ build_dp0_space(mesh::BoundaryMesh) = DP0Space(collect(eachindex(mesh.faces)), l
 
 function normalized_symmetry_mode(mode)
     mode_symbol = mode isa Symbol ? mode : Symbol(lowercase(strip(String(mode))))
-    mode_symbol in (:off, :x, :xy, :ground) || error(
-        "Unsupported image mode: $(mode). Expected off, x, xy, or ground.",
+    mode_symbol in (:off, :x, :xy, :ground, :x_ground) || error(
+        "Unsupported image mode: $(mode). Expected off, x, xy, ground, or x_ground.",
     )
     return mode_symbol
 end
 
+"""Whether the mode has a rigid ground at Y=0, whose image is not a second radiator."""
+has_ground_plane(mode_symbol::Symbol) = mode_symbol in (:ground, :x_ground)
+
+"""Real copies of the mesh, itself included."""
+physical_copy_count(mode_symbol::Symbol) = 2^length(symmetry_active_axes(mode_symbol))
+
 rigid_ground_transform() = SymmetryTransform(:rigid_ground, SVector{3,Int}(1, -1, 1), -1)
 
 function symmetry_active_axes(mode_symbol::Symbol)
-    mode_symbol == :x && return (1,)
+    mode_symbol in (:x, :x_ground) && return (1,)
     mode_symbol == :xy && return (1, 2)
     return ()
 end
@@ -486,6 +492,11 @@ function symmetry_transforms(mode; include_identity::Bool=true)
         push!(transforms, SymmetryTransform(:xy, SVector{3,Int}(-1, -1, 1), 1))
     elseif mode_symbol == :ground
         push!(transforms, rigid_ground_transform())
+    elseif mode_symbol == :x_ground
+        # Half a radiator above the ground: X=0 cuts it, and the ground mirrors both halves.
+        push!(transforms, SymmetryTransform(:x, SVector{3,Int}(-1, 1, 1), -1))
+        push!(transforms, rigid_ground_transform())
+        push!(transforms, SymmetryTransform(:xy, SVector{3,Int}(-1, -1, 1), 1))
     end
     return tuple(transforms...)
 end

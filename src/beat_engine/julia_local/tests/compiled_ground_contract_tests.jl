@@ -22,6 +22,7 @@ include(joinpath(@__DIR__, "..", "compiled_ground_contract.jl"))
     @test local_impedance ≈ Complex{T}(raised.areas[1])
     @test exterior_component_impedance(raised, pressure, excitation, :ground, T) ≈ local_impedance
     @test exterior_component_impedance(raised, pressure, excitation, :x, T) ≈ 2local_impedance
+    @test exterior_component_impedance(raised, pressure, excitation, :x_ground, T) ≈ 2local_impedance
     @test exterior_component_impedance(raised, pressure, excitation, :xy, T) ≈ 4local_impedance
 
     axial = (tags=[2], amplitudes=T[1], motion_axis=SVector{3,T}(0, 0, 1))
@@ -38,6 +39,8 @@ include(joinpath(@__DIR__, "..", "compiled_ground_contract.jl"))
         [(1, 2, 3)], [2],
     )
     @test_throws ErrorException validate_compiled_ground_domain!(straddling, :ground)
+    @test_throws ErrorException validate_compiled_ground_domain!(straddling, :x_ground)
+    @test_throws "clearance" validate_compiled_ground_domain!(raised, :x_ground; min_clearance_m=1.1)
     @test validate_compiled_ground_domain!(straddling, :off) === nothing
 
     coplanar = BoundaryMesh(

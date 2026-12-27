@@ -2,8 +2,8 @@
 
 These options apply to exterior compiled systems on the CPU backend with
 `burton_miller_assembly: "direct_system"` (the default). Every other
-combination is refused. They work with `off`, `x` and `xy` symmetry; `ground`
-works with everything except a baffle.
+combination is refused, except that `x_ground` also accepts `operator_matrices`. They work with `off`, `x` and `xy` symmetry; `ground`
+and `x_ground` work with everything except a baffle.
 
 | solver option | default | meaning |
 |---|---|---|
@@ -15,6 +15,14 @@ works with everything except a baffle.
 A worker lists the options it supports per backend under
 `exterior_bem_options`. The client refuses a request that uses one the worker
 does not list, because an older worker would ignore it.
+
+## Half a model above the ground
+
+`symmetry: "x_ground"` solves the X >= 0 half of a symmetric radiator standing
+above a rigid floor at Y = 0. It equals `ground` with the whole radiator, at half
+the unknowns. Impedance counts both halves but not the reflection in the floor.
+It needs the CPU backend and prescribed-velocity sources; electrodynamic
+transducers and coupled interiors are refused.
 
 ## Formulations
 
