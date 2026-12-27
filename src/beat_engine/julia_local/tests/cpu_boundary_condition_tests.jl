@@ -263,6 +263,12 @@ end
 # finer rule at the highest wavenumber.
 const FINE_CASE = Case(quarter_tube(Float64; around=8, across=4, rings=[-LENGTH; range(-LENGTH + 0.06, 0; length=30)]), :xy)
 
+@testset "far pairs are on unless switched off" begin
+    setting(value) = withenv(beat_cpu_far_pairs, "BLAB_BEAT_CPU_FAR_PAIRS" => value)
+    @test setting(nothing) && setting("on") && !setting("off")
+    @test_throws "must be on or off" setting("maybe")
+end
+
 @testset "far pairs, $formulation" for formulation in FORMULATIONS
     case = FINE_CASE
     options = (; formulation, baffled=true, admittance=Dict(WALL => 0.1))

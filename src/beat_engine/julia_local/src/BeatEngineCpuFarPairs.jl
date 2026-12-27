@@ -25,10 +25,10 @@ const _BEAT_CPU_FAR_RULE_ORDER = 2
     beat_cpu_far_pairs()
 
 Whether CPU solves integrate distant, electrically small pairs with the
-three-point rule: `BLAB_BEAT_CPU_FAR_PAIRS`, `off` (default) or `on`.
+three-point rule: `BLAB_BEAT_CPU_FAR_PAIRS`, `on` (default) or `off`.
 """
 function beat_cpu_far_pairs()
-    value = lowercase(strip(get(ENV, "BLAB_BEAT_CPU_FAR_PAIRS", "off")))
+    value = lowercase(strip(get(ENV, "BLAB_BEAT_CPU_FAR_PAIRS", "on")))
     value in ("on", "off") || error("BLAB_BEAT_CPU_FAR_PAIRS must be on or off; got $(repr(value)).")
     return value == "on"
 end

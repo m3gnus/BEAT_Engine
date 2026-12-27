@@ -50,9 +50,10 @@ together with a baffle.
 
 ## Far pairs
 
-`BLAB_BEAT_CPU_FAR_PAIRS=on` integrates pairs that are at least two element
-lengths apart, and have `k h <= 1.5`, with three points instead of six. It
-applies to the vectorised kernel at quadrature order 4 and is `off` by default.
+Pairs that are at least two element lengths apart, and have `k h <= 1.5`, are
+integrated with three points instead of six. This applies to the vectorised
+kernel at quadrature order 4. `BLAB_BEAT_CPU_FAR_PAIRS=off` restores six points
+everywhere.
 The `cpu_far_pairs` diagnostic says whether it was enabled, not how many pairs
 qualified.
 
