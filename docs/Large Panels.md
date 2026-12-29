@@ -10,10 +10,10 @@ problem.
 
 ## The rule
 
-A panel with `k * h` above 6 gets its own quadrature order,
+A panel with `k * h` above 4 gets its own quadrature order,
 
 ```text
-n = ceil(k * h / 2) + 1
+n = max(4, ceil(k * h / 2) + 1)
 ```
 
 capped at 24 (`k * h` about 46). The rule is a collapsed Gauss rule with `n` lines
@@ -83,7 +83,8 @@ Every exterior, coupled and Deploy result reports, per frequency:
 | `large_panel_max_order` | the largest rule order used, `0` when the correction did not run |
 | `large_panel_max_kh` | the mesh's largest `k * h` at this frequency |
 
-When panels exceed the limit and the correction does not run, the request emits
+When a panel exceeds both the limit and `k * h` = 6, and the correction does not
+run because of the backend, the solve path or near corrections, the request emits
 one warning, at the first such frequency: a `status` event with
 `level: "warning"`, or a line on stderr for a compiled request outside event
 mode.
@@ -110,7 +111,7 @@ median under this rule, and 55 to 96 times under the base rule.
 ## Choosing the numbers
 
 Measured on the R-OSSE fixture from the study that found this (7,348 triangles,
-longest edge 52.6 mm, 680 panels above the limit at 16 kHz, `k * h` up to 15.4),
+longest edge 52.6 mm, 680 panels above `k * h` = 6 at 16 kHz, `k * h` up to 15.4),
 Float32, normalised RMS over 0 to 60 degrees, horizontal / vertical / diagonal:
 
 | Change | Field moves, dB |
@@ -120,10 +121,23 @@ Float32, normalised RMS over 0 to 60 degrees, horizontal / vertical / diagonal:
 | Duffy order 8 against order 12 | 0.01 / 0.01 / 0.01 |
 | Limit 4 against limit 6 | 0.18 / 0.17 / 0.19 |
 
-The limit stays at 6. Lowering it to 4 changes results on meshes that are not badly
-off, for 0.2 dB at the top of the band, and takes in far more panels: 3,763 rather
-than 680 on this mesh. Panels just under the limit keep an error of up to about 3%
-in a far pair's blocks.
+Those rows compare against the limit of 6 used at first, not against a reference.
+Against a reference with rules one order higher (at least 5), 16 points on the other
+panels and Duffy order 6, a limit of 4 removes most of the remaining error. CPU,
+Float32, far pairs on, quarter models, polar points in two planes. The error is the
+largest within 20 dB of the peak; assembly is the median of three interleaved runs:
+
+| Mesh | Frequency | Error at limit 6 / 4 / 3 | Assembly at limit 6 / 4 / 3 |
+|---|---|---|---|
+| 7,386 triangles, longest edge 34.7 mm | 8 kHz | 0.104 / 0.025 / 0.004 dB | 2.8 / 3.1 / 3.0 s |
+| | 16 kHz | 0.281 / 0.023 / 0.028 dB | 3.3 / 3.4 / 3.5 s |
+| 7,374 triangles, longest edge 52.6 mm | 8 kHz | 0.871 / 0.075 / 0.128 dB | 5.7 / 6.4 / 6.4 s |
+| | 16 kHz | 0.327 / 0.041 / 0.014 dB | 11.0 / 17.6 / 20.8 s |
+
+The cost follows the share of panels above the limit: 3,782 of 7,374 in the last row,
+against 680 at a limit of 6. A limit of 3 is not consistently better near the peak and
+takes in more. Below order 4 a rule would be no better than the base rule, so order 4
+is the lowest used. Metal uses the same limit; its cost there has not been measured.
 
 ## Gates
 

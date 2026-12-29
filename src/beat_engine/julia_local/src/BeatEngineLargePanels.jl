@@ -38,11 +38,14 @@ function _large_panel_env(name::String, default::Float64)
     return parsed
 end
 
-beat_large_panel_kh_limit() = _large_panel_env("BLAB_BEAT_LARGE_PANEL_KH", 6.0)
+beat_large_panel_kh_limit() = _large_panel_env("BLAB_BEAT_LARGE_PANEL_KH", 4.0)
+# A solve path without the correction warns only from here: below it the error stays small.
+const BEAT_LARGE_PANEL_WARNING_KH = 6.0
 
 # Gauss needs about one point per two radians of phase range. One more keeps every
 # block within 4e-4 of partitioned panels up to k*h = 40; see docs/Large Panels.md.
-large_panel_regular_order(kh::Float64) = min(BEAT_LARGE_PANEL_MAX_ORDER, ceil(Int, kh / 2) + 1)
+# Never below order 4: order 3 is no better than the base rule it would replace.
+large_panel_regular_order(kh::Float64) = clamp(ceil(Int, kh / 2) + 1, 4, BEAT_LARGE_PANEL_MAX_ORDER)
 # One more order holds touching pairs to the same 1e-3; cap the Duffy rule's growth.
 large_panel_singular_order(kh::Float64, base_order::Int) =
     max(base_order, min(BEAT_LARGE_PANEL_MAX_SINGULAR_ORDER, large_panel_regular_order(kh) + 1))
@@ -164,17 +167,19 @@ large_panel_diagnostics(report) = Dict{String,Any}(
 )
 
 """
-A warning when panels above the limit ran on the fixed rules, else `nothing`.
+A warning when panels above the limit ran on the fixed rules and one of them has
+`k*h` above `BEAT_LARGE_PANEL_WARNING_KH`, else `nothing`.
 Drivers emit it once per request, at the first such frequency.
 """
 function large_panel_warning(report, frequency_hz::Real)
     report.correction in (LARGE_PANEL_UNSUPPORTED_BACKEND, LARGE_PANEL_NEAR_CORRECTION) || return nothing
+    report.max_kh > BEAT_LARGE_PANEL_WARNING_KH || return nothing
     reason = report.correction == LARGE_PANEL_NEAR_CORRECTION ?
         "near corrections are enabled and replace the same pairs" :
         "this backend or solve path does not have it; CPU and Metal exterior solves do"
     return string(
         "Large-panel integration not applied: ", reason, ". At ", round(Float64(frequency_hz); digits=1), " Hz, ",
-        report.panels, " panels exceed k*h = ", report.limit, " (largest ", round(report.max_kh; digits=2),
+        report.panels, " panels exceed k*h = ", report.limit, " (largest k*h ", round(report.max_kh; digits=2),
         "), so results at this and higher frequencies may be inaccurate. See docs/Large Panels.md.",
     )
 end

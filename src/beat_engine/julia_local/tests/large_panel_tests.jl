@@ -31,6 +31,7 @@ const _LP = BeatEngineCore
     mixed_plan = large_panel_plan(mixed_rules, 0.5 * (limit / minimum(edges) + limit / maximum(edges)))
     @test any(==(0), mixed_plan.panel_orders) && any(>(0), mixed_plan.panel_orders)
     @test issorted(_LP.large_panel_regular_order.(collect(6.5:0.5:40.0)))
+    @test _LP.large_panel_regular_order(3.1) == 4
     @test _LP.large_panel_regular_order(1.0e6) == _LP.BEAT_LARGE_PANEL_MAX_ORDER
     @test _LP.large_panel_singular_order(16.0, 4) == _LP.large_panel_regular_order(16.0) + 1
     @test _LP.large_panel_singular_order(1.0e6, 4) == _LP.BEAT_LARGE_PANEL_MAX_SINGULAR_ORDER == 16
@@ -467,8 +468,11 @@ end
     json = driver.JSON
     mktempdir() do directory
         mesh = _large_panel_sphere(Float32; level=0)
-        k = _large_panel_mixed_k(mesh)
-        plan = large_panel_plan(LargePanelRules(mesh, 4), k)
+        # At 6, where the largest panel is also above the warning threshold.
+        k, plan = withenv("BLAB_BEAT_LARGE_PANEL_KH" => "6") do
+            k = _large_panel_mixed_k(mesh)
+            k, large_panel_plan(LargePanelRules(mesh, 4), k)
+        end
         @test any(==(0), plan.panel_orders) && any(>(0), plan.panel_orders)
         path = joinpath(directory, "sphere.msh")
         _large_panel_write_mesh(path, mesh)
@@ -578,6 +582,15 @@ end
     below = large_panel_report(rules, 0.5 * limit / h, nothing, LARGE_PANEL_UNSUPPORTED_BACKEND)
     @test below.correction == "not_needed" && below.panels == 0
     @test large_panel_warning(below, 1000.0) === nothing
+    # Panels between the limit and k*h = 6 get finer rules, but never cause a warning.
+    withenv("BLAB_BEAT_LARGE_PANEL_KH" => nothing) do
+        between = 5.0 / maximum(rules.max_edges)
+        @test large_panel_plan(rules, between) !== nothing
+        @test large_panel_plan(rules, between / 2) === nothing
+        moderate = large_panel_report(rules, between, nothing, LARGE_PANEL_UNSUPPORTED_BACKEND)
+        @test moderate.panels > 0
+        @test large_panel_warning(moderate, 1000.0) === nothing
+    end
     withenv("BLAB_BEAT_LARGE_PANEL_KH" => "0") do
         disabled = large_panel_report(rules, k, nothing, LARGE_PANEL_UNSUPPORTED_BACKEND)
         @test disabled.correction == "disabled" && disabled.panels == 0
