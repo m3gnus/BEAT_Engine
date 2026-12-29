@@ -26,6 +26,8 @@ function _beat_cpu_simd_test_mesh(::Type{T}, symmetry::Symbol) where {T<:Abstrac
     return mesh
 end
 
+include(joinpath(@__DIR__, "cpu_mask_tests.jl"))
+
 function _beat_cpu_simd_test_entrywise(actual, scalar, tol)
     @test size(actual) == size(scalar)
     @test all(isfinite, actual)

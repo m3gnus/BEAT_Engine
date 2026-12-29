@@ -156,10 +156,26 @@ BeatCpuRegularScratch{T}(b::Int) where {T} = BeatCpuRegularScratch{T}(zeros(T, b
 function _beat_cpu_bm_regular_test_simd!(
     lhs, rhs, q_neumann, test_data::BeatCpuElementData{T}, test_quad::BeatCpuRegularQuadratureData{T},
     trial_elements, ssoa::BeatCpuRegularSoA{T},
-    k::T, coupling::Complex{T}, scratch::BeatCpuRegularScratch{T}, skip_adjacent::Bool,
+    k::T, coupling::Complex{T}, scratch::BeatCpuRegularScratch{T}, skip_adjacent::Bool, active=nothing,
 ) where {T<:AbstractFloat}
     block = _BEAT_CPU_REGULAR_BLOCK_SIZE
     n = ssoa.n
+    for (b, off) in enumerate(0:block:(n - 1))
+        m = min(block, n - off)
+        _beat_cpu_bm_regular_block_simd!(
+            lhs, rhs, q_neumann, test_data, test_quad, trial_elements, ssoa, k, coupling,
+            scratch, skip_adjacent, off, m, active === nothing || active[b] ? Val(true) : Val(false),
+        )
+    end
+    return nothing
+end
+
+function _beat_cpu_bm_regular_block_simd!(
+    lhs, rhs, q_neumann, test_data::BeatCpuElementData{T}, test_quad::BeatCpuRegularQuadratureData{T},
+    trial_elements, ssoa::BeatCpuRegularSoA{T},
+    k::T, coupling::Complex{T}, scratch::BeatCpuRegularScratch{T}, skip_adjacent::Bool,
+    off::Int, m::Int, ::Val{active},
+) where {T<:AbstractFloat,active}
     nq = length(ssoa.weights)
     tnx, tny, tnz = test_data.normal
     cr, ci = reim(coupling)
@@ -168,20 +184,24 @@ function _beat_cpu_bm_regular_test_simd!(
     area4 = T(4) * test_data.area
     (; jac, kn, are, aim, rsr, rsi, cre, cim, lre, lim, rre, rim) = scratch
     spx, spy, spz, snx, sny, snz = ssoa.px, ssoa.py, ssoa.pz, ssoa.nx, ssoa.ny, ssoa.nz
-    @inbounds for j0 in 1:block:n
-        m = min(block, n - j0 + 1)
-        off = j0 - 1
+    @inbounds begin
         for j in 1:m
             adjacent = skip_adjacent && elements_are_adjacent(test_data.face, trial_elements[ssoa.indices[off + j]].face)
             jac[j] = adjacent ? zero(T) : area4 * ssoa.area[off + j]
             kn[j] = k2 * (tnx * snx[off + j] + tny * sny[off + j] + tnz * snz[off + j])
         end
-        fill!(lre, zero(T)); fill!(lim, zero(T)); fill!(rre, zero(T)); fill!(rim, zero(T))
+        fill!(lre, zero(T)); fill!(lim, zero(T))
+        if active
+            fill!(rre, zero(T)); fill!(rim, zero(T))
+        end
         fill!(cre, zero(T)); fill!(cim, zero(T))
         for tq in eachindex(test_quad.weights)
             x1, x2, x3 = test_quad.points[tq]
             tw = test_quad.weights[tq]
-            fill!(are, zero(T)); fill!(aim, zero(T)); fill!(rsr, zero(T)); fill!(rsi, zero(T))
+            fill!(are, zero(T)); fill!(aim, zero(T))
+            if active
+                fill!(rsr, zero(T)); fill!(rsi, zero(T))
+            end
             for sq in 1:nq
                 w0 = tw * ssoa.weights[sq]
                 b1, b2, b3 = ssoa.basis[sq]
@@ -205,10 +225,12 @@ function _beat_cpu_bm_regular_test_simd!(
                     knj = kn[j]
                     lsr = -(hr * td) - knj * (cr * wgr - ci * wgi)
                     lsi = -(hi * td) - knj * (cr * wgi + ci * wgr)
-                    er = hr * sd
-                    ei = hi * sd
-                    rsr[j] += -wgr - (cr * er - ci * ei)
-                    rsi[j] += -wgi - (cr * ei + ci * er)
+                    if active
+                        er = hr * sd
+                        ei = hi * sd
+                        rsr[j] += -wgr - (cr * er - ci * ei)
+                        rsi[j] += -wgi - (cr * ei + ci * er)
+                    end
                     cre[j] += wgr
                     cim[j] += wgi
                     are[j, 1] = muladd(b1, lsr, are[j, 1])
@@ -228,11 +250,13 @@ function _beat_cpu_bm_regular_test_simd!(
                     lim[j, idx] = muladd(t, aim[j, col], lim[j, idx])
                 end
             end
-            for row in 1:3
-                t = tb[row]
-                @simd ivdep for j in 1:m
-                    rre[j, row] = muladd(t, rsr[j], rre[j, row])
-                    rim[j, row] = muladd(t, rsi[j], rim[j, row])
+            if active
+                for row in 1:3
+                    t = tb[row]
+                    @simd ivdep for j in 1:m
+                        rre[j, row] = muladd(t, rsr[j], rre[j, row])
+                        rim[j, row] = muladd(t, rsi[j], rim[j, row])
+                    end
                 end
             end
         end
@@ -256,13 +280,15 @@ function _beat_cpu_bm_regular_test_simd!(
         trial_dp0 = ssoa.dp0_dofs
         for row in 1:3
             grow = test_data.p1_dofs[row]
-            for drive in 1:drive_count
-                total = zero(Complex{T})
-                for j in 1:m
-                    jac[j] == zero(T) && continue
-                    total += Complex{T}(rre[j, row], rim[j, row]) * q_neumann[trial_dp0[off + j], drive]
+            if active
+                for drive in 1:drive_count
+                    total = zero(Complex{T})
+                    for j in 1:m
+                        jac[j] == zero(T) && continue
+                        total += Complex{T}(rre[j, row], rim[j, row]) * q_neumann[trial_dp0[off + j], drive]
+                    end
+                    rhs[grow, drive] += total
                 end
-                rhs[grow, drive] += total
             end
             for j in 1:m
                 jac[j] == zero(T) && continue
@@ -495,12 +521,21 @@ function _beat_cpu_bm_regular_simd_pass!(
     groups = threaded_enabled ? color_groups : _beat_cpu_element_color_groups(mesh, indices)
     scratch = [BeatCpuRegularScratch{T}(_BEAT_CPU_REGULAR_BLOCK_SIZE)
                for _ in 1:(threaded_enabled ? Threads.nthreads() : 1)]
+    # Reflections retain the DP0 ordering. Only omit RHS terms when the
+    # entire block has exactly zero flux on every drive for this frequency.
+    block = _BEAT_CPU_REGULAR_BLOCK_SIZE
+    active = falses(cld(length(indices), block))
+    for (j, e) in enumerate(indices)
+        dof = elements[e].dp0_dof
+        active[cld(j, block)] |= any(!iszero, @view q_neumann[dof, :])
+    end
     _beat_cpu_transpose_square!(lhs)
     _beat_cpu_regular_simd_pass!(
         elements, regular_quadrature, indices, groups, threaded_enabled, image_transforms, cpu_cache, scratch,
     ) do test_data, test_quad, trial_elements, soa, work, skip_adjacent
         _beat_cpu_bm_regular_test_simd!(
-            lhs, rhs, q_neumann, test_data, test_quad, trial_elements, soa, k, coupling, work, skip_adjacent,
+            lhs, rhs, q_neumann, test_data, test_quad, trial_elements, soa, k, coupling,
+            work, skip_adjacent, active,
         )
     end
     _beat_cpu_transpose_square!(lhs)
