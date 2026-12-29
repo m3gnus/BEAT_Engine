@@ -10,6 +10,8 @@ kernels. `BLAB_BEAT_CPU_REGULAR_KERNEL` selects it; the default is `simd`.
 
 Each frequency's source-request diagnostics report `cpu_regular_kernel` (`null`
 on every other backend).
+The SIMD kernel skips right-hand side terms for a trial block only when every
+drive has exactly zero flux throughout the block, and still assembles the matrix.
 
 ## Regular quadrature mode
 

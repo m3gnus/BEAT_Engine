@@ -65,11 +65,12 @@ function _beat_cpu_benchmark_llvm(elements, quadrature, cache, q, k::T) where {T
     soa = BeatEngineCore.BeatCpuRegularSoA(elements, quadrature, cache.indices)
     scratch = BeatEngineCore.BeatCpuRegularScratch{T}(BeatEngineCore._BEAT_CPU_REGULAR_BLOCK_SIZE)
     arguments = (lhs, rhs, q, elements[test_index], quadrature[test_index],
-                 elements, soa, k, Complex{T}(0, 1) / k, scratch, true)
+                 elements, soa, k, Complex{T}(0, 1) / k, scratch, true,
+                 0, min(soa.n, BeatEngineCore._BEAT_CPU_REGULAR_BLOCK_SIZE), Val(true))
     try
         buffer = IOBuffer()
         _BEAT_CPU_BENCH_INTERACTIVE_UTILS.code_llvm(
-            buffer, BeatEngineCore._beat_cpu_bm_regular_test_simd!,
+            buffer, BeatEngineCore._beat_cpu_bm_regular_block_simd!,
             Tuple{map(typeof, arguments)...}; optimize=true, debuginfo=:none,
         )
         llvm = String(take!(buffer))
