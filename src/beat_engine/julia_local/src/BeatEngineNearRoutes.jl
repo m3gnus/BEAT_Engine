@@ -421,6 +421,18 @@ function near_correction_static_diagnostics(plan::NearCorrectionStaticPlan)
     )
 end
 
+"""Refuse a plan with a near pair whose integral did not converge. Ordinary solves only report the count."""
+near_correction_static_require_converged(::Nothing) = nothing
+function near_correction_static_require_converged(plan::NearCorrectionStaticPlan)
+    count = plan.moments.tier1_unconverged
+    count == 0 || error(
+        "The near correction did not converge for $count pair(s) of nearly touching triangles, so a verified solve " *
+        "cannot use it. Check the mesh for walls that touch, cross or lie on top of each other, or turn " *
+        "metal_verified_solve off to solve with the remaining error.",
+    )
+    return nothing
+end
+
 # ---------------------------------------------------------------------------
 # Request options.
 

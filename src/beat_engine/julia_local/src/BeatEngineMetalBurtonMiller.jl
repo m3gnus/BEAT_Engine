@@ -928,7 +928,8 @@ function solve_metal_burton_miller_system_verified(system; frequency::Real=NaN)
     eltype(system.matrix) === ComplexF32 || error("The verified Metal solve needs a Float32 system.")
     host = metal_host_burton_miller_system(system)
     # The host arrays may alias buffers that only the device arrays keep alive.
-    return GC.@preserve system host beat_solve_verified_system(host.matrix, host.rhs; frequency=frequency)
+    pressure, report = GC.@preserve system host beat_solve_verified_system(host.matrix, host.rhs; frequency=frequency)
+    return pressure, merge(report, (near_static_pairs=system.near_static_pairs,))
 end
 
 function solve_metal_burton_miller_system(system; method::Symbol=beat_dense_solve_method())

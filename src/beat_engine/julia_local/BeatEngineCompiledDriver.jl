@@ -1255,6 +1255,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
         mesh, symmetry_mode, near_options, request["frequencies_hz"], sound_speed;
         damping=formulation === :complex_k ? complex_k_shift : 0,
     )
+    metal_verified && BeatEngineCore.near_correction_static_require_converged(near_static)
     singular_cache = BeatEngineCore.near_correction_static_filter_singular_cache(
         build_singular_correction_cache(mesh, singular_order), near_static,
     )
@@ -1578,6 +1579,13 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                     push!(pressures, Complex{FloatType}.(pressure))
                 end
                 solve_s = (time_ns() - solve_started) / 1.0e9
+            end
+            if metal_verified && near_static !== nothing
+                selected_pairs = BeatEngineCore.near_correction_static_pair_count(near_static)
+                dense_solve_report.near_static_pairs == selected_pairs || error(
+                    "BEAT applied the near correction to $(dense_solve_report.near_static_pairs) of $selected_pairs pairs at " *
+                    "$frequency_hz Hz. This is a BEAT fault; report it, or turn metal_verified_solve off.",
+                )
             end
             basis_pressures = pressures
             network_solution = nothing

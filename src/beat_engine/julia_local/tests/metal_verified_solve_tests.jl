@@ -77,6 +77,23 @@ mktempdir() do directory
         end
     end
 
+    @testset "near correction is applied at every frequency" begin
+        path = joinpath(directory, "slab.msh")
+        write(path, Bundle.workload_thin_slab_mesh())
+        request = Bundle.workload_request(path, "off")
+        request["frequencies_hz"] = [1000.0, 2000.0]
+        merge!(request["solver_options"], Bundle.near_correction_workload_options(), Dict("bem_backend" => "metal"))
+        stock = solve(request)
+        request["solver_options"]["metal_verified_solve"] = true
+        for pipeline in ("0", "1")
+            verified = withenv(() -> solve(request), "BLAB_METAL_PIPELINE" => pipeline)
+            for (a, s) in zip(verified, stock)
+                @test a["diagnostics"]["metal_regular_kernel"] == "packed_fused"
+                @test relative(values(a), values(s)) < 1e-5
+            end
+        end
+    end
+
     @testset "a frequency that misses the limit ends the request" begin
         # Far below what Float32 can hold, so every frequency misses.
         for pipeline in ("0", "1")

@@ -502,6 +502,10 @@ left out of a result.
 The residual proves that the stored system was solved. It does not measure
 errors made while assembling it.
 
+With the near correction on, a verified solve also refuses a near pair whose
+integral did not converge, and checks at every frequency that each selected
+pair was corrected.
+
 The `metal_verified_solve` diagnostic reports the limit, the residuals before
 and after correction, and the number of corrections and rounding stages.
 `BLAB_METAL_RESIDUAL_LIMIT` may set a smaller limit, never a larger one.
