@@ -33,7 +33,7 @@ Both measures are scale-free. The diameter of a face is its longest edge.
   the larger diameter. A coincident pair's closeness is its inverse aspect.
 
 The identity domain uses the mesh topology (shared vertex indices), as the
-singular cache does. Mirror images (`x`, `xy`, `ground`) are classified with
+singular cache does. Mirror images (`x`, `xy`, `ground`, `x_ground`) are classified with
 `geometric_adjacency_info` at an absolute tolerance of 1e-8, the criterion the
 image singular caches route by. (Those caches first gather candidates by
 rounding vertices to 1e-8 cells, so two vertices within 1e-8 of each other

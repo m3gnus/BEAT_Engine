@@ -244,8 +244,7 @@ end
         rule = B.triangle_rule(Float64, 2)
         plan = B.build_near_correction_static_plan(mesh, mode; k_max=k * hypot(1, shift))
         # Every reflection has pairs of its own, or the test would not see it double counted.
-        @test all(t -> any(pair -> pair.transform == t, plan.moments.selection.pairs), 1:length(plan.excluded)) ||
-            mode in (:xy, :x_ground)
+        @test all(t -> any(pair -> pair.transform == t, plan.moments.selection.pairs), 1:length(plan.excluded))
         identity = (B.assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :p1; symmetry_mode=mode),
                     B.assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :dp0; symmetry_mode=mode))
         q = ComplexF64.(hcat([sin(i) for i in 1:dp0.global_dof_count], [cos(2i) for i in 1:dp0.global_dof_count]))
@@ -277,7 +276,7 @@ end
     k = 2pi * 900 / 343
     # Far more damping than a solve uses, so that leaving it out would show.
     shift = 0.5
-    plan = B.build_near_correction_static_plan(mesh, :off; k_max=k * hypot(1, shift), separation=1.5)
+    plan = B.build_near_correction_static_plan(mesh, :off; k_max=1.001k * hypot(1, shift), separation=1.5)
     elements = B._beat_cpu_element_data(mesh, p1, dp0)
     quadrature = B._beat_cpu_element_quadrature(elements, B.collapsed_triangle_rule(Float64, 16, _ -> 16))
     checked = 0
@@ -297,6 +296,26 @@ end
         end
     end
     @test checked > 20
+    # The same pairs as the fused system receives them: formulation, phasor sign and precision.
+    for formulation in (:standard, :complex_k), T in (Float32, Float64), kk in (T(k), -T(k))
+        coupling = B._beat_cpu_formulation(formulation, kk, shift)
+        reference = B._beat_cpu_formulation(formulation, Float64(kk), shift)
+        blocks = []
+        B._near_static_foreach_bm_block(plan, p1, dp0, kk, coupling, Complex{T}) do _, _, _, lhs, rhs
+            push!(blocks, (lhs, rhs))
+        end
+        @test length(blocks) == length(plan.moments.selection.pairs)
+        worst = 0.0
+        for (pair, (lhs, rhs)) in zip(plan.moments.selection.pairs, blocks)
+            test, trial = elements[pair.test_index], elements[pair.trial_index]
+            B.elements_are_adjacent(test.face, trial.face) && continue
+            norm(sum(test.vertices) - sum(trial.vertices)) / 3 > 0.08 || continue
+            a, b = B._beat_cpu_bm_regular_pair_blocks(test, trial, quadrature[pair.test_index], quadrature[pair.trial_index],
+                dot(test.normal, trial.normal), 4 * test.area * trial.area, Float64(kk), reference)
+            worst = max(worst, norm(rhs - b) / norm(b), norm(lhs - a) / (norm(a) + 1e-4 * norm(b)))
+        end
+        @test worst < (T === Float32 ? 1e-5 : 1e-7)
+    end
 end
 
 @testset "static near correction beside far pairs and large panels" begin
@@ -356,6 +375,26 @@ end
         @test relative(simd.matrix, scalar.matrix) < 1e-12
         @test relative(simd.rhs, scalar.rhs) < 1e-12
         @test relative(simd.matrix, plain.matrix) > 1e-4
+        # The aperture's columns, rebuilt by driving its panels one by one.
+        columns = zeros(ComplexF64, dp0.global_dof_count, length(aperture))
+        foreach(i -> columns[aperture[i], i] = 1, eachindex(aperture))
+        open_system = B.assemble_burton_miller_neumann_system_cpu(mesh, p1, dp0, columns, k, rule;
+            identity_p1_p1=identity[1], identity_p1_dp0=identity[2], singular_order=4, singular_cache=singular,
+            regular_kernel=:scalar, singular_kernel=:scalar, near_static=plan, formulation)
+        @test relative(simd.matrix, open_system.matrix - open_system.rhs * simd.aperture_flux) < 1e-12
+        # Both phasor conventions, with the correction and with large mouth panels.
+        k_large = 10 / maximum(B.LargePanelRules(mesh, 4).max_edges)
+        panels = B.large_panel_plan(B.LargePanelRules(mesh, 4), k_large)
+        for (kk, near, large_panels) in ((k, plan, nothing), (k_large, nothing, panels))
+            a, b = (B.with_phasor_convention(convention) do
+                B.assemble_burton_miller_neumann_system_cpu(mesh, p1, dp0, q, kk, rule;
+                    identity_p1_p1=identity[1], identity_p1_dp0=identity[2], singular_order=4, singular_cache=singular,
+                    regular_kernel=:simd, singular_kernel=:simd, near_static=near, formulation, aperture, large_panels)
+            end for convention in (B.NEGATIVE_TIME_PHASOR, B.POSITIVE_TIME_PHASOR))
+            @test relative(a.matrix, conj.(b.matrix)) < 1e-12
+            @test relative(a.rhs, conj.(b.rhs)) < 1e-12
+            @test relative(a.aperture_flux, conj.(b.aperture_flux)) < 1e-12
+        end
     end
 end
 

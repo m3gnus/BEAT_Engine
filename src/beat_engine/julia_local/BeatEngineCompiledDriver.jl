@@ -1111,9 +1111,11 @@ precision exactly as each frequency's wavenumber is.
 """
 function compiled_near_correction_static_plan(mesh::BoundaryMesh{T}, symmetry_mode, near_options, frequencies_hz, sound_speed::T; damping::Real=0) where {T<:AbstractFloat}
     isempty(frequencies_hz) && error("The static near correction needs at least one frequency.")
-    k_max = maximum(abs(Float64((T(2pi) * T(frequency)) / sound_speed)) for frequency in frequencies_hz)
     # The complex-k formulation assembles at k (1 + i damping).
-    damping == 0 || (k_max *= hypot(1.0, Float64(T(damping))) * (1 + 4 * Float64(eps(T))))
+    k_max = maximum(frequencies_hz) do frequency
+        k = abs((T(2pi) * T(frequency)) / sound_speed)
+        hypot(Float64(k), Float64(T(damping) * k))
+    end
     return BeatEngineCore.build_near_correction_static_plan(
         mesh, symmetry_mode; k_max=k_max,
         separation=near_options.separation, singular_closeness=near_options.singular_closeness,

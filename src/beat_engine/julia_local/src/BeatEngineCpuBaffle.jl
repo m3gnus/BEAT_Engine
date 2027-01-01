@@ -78,7 +78,8 @@ function _beat_cpu_aperture_single_layer(
     # Under a large-panel plan the mouth's largest panel sets both orders.
     order = _BEAT_CPU_BAFFLE_RULE_ORDER
     if large_panels !== nothing
-        kh = Float64(k) * maximum(large_panels.rules.max_edges[e] for e in aperture)
+        # k is signed: negative under exp(+i omega t).
+        kh = abs(Float64(k)) * maximum(large_panels.rules.max_edges[e] for e in aperture)
         order = max(order, large_panel_regular_order(kh))
         singular_order = large_panel_singular_order(kh, singular_order)
     end
