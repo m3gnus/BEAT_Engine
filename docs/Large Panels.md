@@ -10,8 +10,9 @@ problem.
 
 ## The rule
 
-A panel with `k * h` above the limit, 4 on the CPU and 6 on Metal, gets its own
-quadrature order,
+A panel with `k * h` above the limit gets its own quadrature order. The limit is 6
+on Metal and 4 on every other backend; CUDA and ROCm only count panels against it.
+The order is
 
 ```text
 n = max(4, ceil(k * h / 2) + 1)
@@ -148,7 +149,7 @@ takes in more. Below order 4 a rule would be no better than the base rule, so or
 is the lowest used.
 
 Metal keeps a limit of 6, because the correction costs more there and gained little on the
-mesh measured: `test_meshes/sample_detailed.msh` (7,000 triangles), Float32, full model, on one
+mesh measured: `julia_local/test_meshes/sample_detailed.msh` (7,000 triangles), Float32, full model, on one
 Apple GPU on a busy machine. The error is the largest within 20 dB of the peak against a limit
 of 2, and assembly is the median of three interleaved runs:
 

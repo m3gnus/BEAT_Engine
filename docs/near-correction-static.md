@@ -246,7 +246,8 @@ assembles exactly what it did before; a plan of zero pairs is bit-identical
 too.
 
 **Large panels.** The large-panel correction (`docs/Large Panels.md`) also
-replaces BEAT's fixed rules, on pairs with a panel above `k * h = 4`, by adding
+replaces BEAT's fixed rules, on pairs with a panel above its `k * h` limit (4 on
+the CPU, 6 on Metal), by adding
 `I(fine, fine) - I(base, base)` after the base passes; the vectorised fused CPU
 system applies the fine rules directly instead. The two run together, and
 neither turns the other off:
@@ -269,10 +270,10 @@ pair outside P by the panel rules; exterior results report both
 (`large_panel_correction` `applied` beside `near_correction`; the BEM half of
 a coupled solve reports `unsupported_backend`, as without the static
 correction). The real band bounds what that covers: a pair of P can only hold
-a panel above the limit if it reaches less than about 3 face sizes (`12 / 4`):
-tier 1 pairs such as close facing panels, folds and image folds, and up to
-about `k * h = 4.8` also band pairs of uniform faces, which reach about 2.5
-face sizes. Beyond that the moment cache refuses the request, naming the
+a panel above the limit if it reaches less than about 3 face sizes on the CPU
+(`12 / 4`) or 2 on Metal (`12 / 6`): tier 1 pairs such as close facing panels,
+folds and image folds, and on the CPU, up to about `k * h = 4.8`, also band
+pairs of uniform faces, which reach about 2.5 face sizes. Beyond that the moment cache refuses the request, naming the
 remedies: a lower highest frequency, smaller
 `near_correction_separation` and `near_correction_singular_closeness`, a finer
 mesh, or `near_correction_enabled = false`. Tested in

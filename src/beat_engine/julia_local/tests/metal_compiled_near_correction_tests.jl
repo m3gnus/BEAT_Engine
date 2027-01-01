@@ -11,6 +11,7 @@ const Bundle = BeatEngineCompiledMetalBundle
 const V3 = SVector{3,Float64}
 const BoundaryMesh = Bundle.BeatEngineCore.BoundaryMesh
 include(joinpath(@__DIR__, "near_correction_static_helpers.jl"))
+include(joinpath(@__DIR__, "large_panel_test_helpers.jl"))
 
 @test Metal.functional()
 
@@ -90,6 +91,32 @@ end
     # The assembly and the field follow the report: the same numbers as with the rules off.
     @test values(between) == values(run(5.0, "metal", "0"))
     @test values(between) != values(run(5.0, "metal", "4"))
+end
+
+@testset "A retained Metal field uses the Metal limit" begin
+    mesh = slab_mesh(n=6, g=0.002)
+    edge = maximum(Bundle.BeatEngineCore.LargePanelRules(mesh).max_edges)
+    mktempdir() do directory
+        arrays = Dict(
+            "boundary_points_m" => Float32.(reduce(vcat, transpose.(collect.(mesh.vertices)))),
+            "boundary_triangles" => reduce(vcat, [transpose(collect(Int64, face) .- 1) for face in mesh.faces]),
+            "points_m" => Float32[0.05 0.02 0.3; 0.4 -0.1 0.2],
+            "boundary_pressure" => ComplexF32[cis(0.4 * row) for row in eachindex(mesh.vertices)],
+            "boundary_normal_derivative" => ComplexF32[cis(0.9 * row) for row in eachindex(mesh.faces)],
+        )
+        request = Dict{String,Any}(
+            "domain_key" => basename(directory), "precision" => "float32", "bem_backend" => "metal",
+            "symmetry" => "off", "field_quantity" => "pressure", "sound_speed_m_per_s" => 343.0,
+            "frequency_hz" => 5.0 * 343.0 / (2pi * edge), "binary_array_schema_version" => 1,
+            "binary_arrays" => Dict(name => _large_panel_binary_array(directory, name, values, Bundle)
+                                   for (name, values) in arrays),
+        )
+        field(limit=nothing) = withenv("BLAB_BEAT_LARGE_PANEL_KH" => limit) do
+            Array(Bundle.evaluate_bem_field_request(request, joinpath(directory, "request.json")))
+        end
+        @test field() == field("0")
+        @test field() != field("4")
+    end
 end
 
 """BEAT's packaged coupled request (the frozen fixtures) on `backend`, optionally over rigid ground."""
