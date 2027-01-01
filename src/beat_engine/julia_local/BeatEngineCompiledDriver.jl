@@ -1029,12 +1029,23 @@ function metal_verified_solve_option(options)
     return verified
 end
 
-# Only exterior requests read these, and ignoring one would answer another question.
-function refuse_exterior_bem_options(options)
-    metal_verified_solve_option(options) && error("metal_verified_solve requires an exterior system.")
-    get(options, "complex_k_shift", nothing) === nothing || error("complex_k_shift requires an exterior system.")
+# The requested BEM formulation and the shift of k that only complex_k uses.
+function requested_bem_formulation(options)
     formulation = BeatEngineCore.beat_cpu_formulation(get(options, "formulation", "burton_miller"))
-    formulation === :burton_miller || error("The $formulation formulation requires an exterior system.")
+    formulation === :complex_k || get(options, "complex_k_shift", nothing) === nothing || error(
+        "complex_k_shift requires the complex_k formulation.",
+    )
+    shift = Float64(something(get(options, "complex_k_shift", nothing), BeatEngineCore.BEAT_CPU_COMPLEX_K_SHIFT))
+    return formulation, shift
+end
+
+# Systems with bounded air do not read these, and ignoring one would answer another
+# question. A coupled system (`has_exterior`) reads the formulation.
+function refuse_exterior_bem_options(options, has_exterior::Bool)
+    metal_verified_solve_option(options) && error("metal_verified_solve requires an exterior system.")
+    formulation, _ = requested_bem_formulation(options)
+    has_exterior || formulation === :burton_miller ||
+        error("The $formulation formulation requires an exterior region.")
     isempty(something(get(options, "boundary_admittance", nothing), ())) ||
         error("boundary_admittance requires an exterior system.")
     get(options, "infinite_baffle_boundary_id", nothing) === nothing ||
@@ -1075,8 +1086,8 @@ function exterior_boundary_options(options, components, tag_by_id, mesh, symmetr
     end
     mouth = get(options, "infinite_baffle_boundary_id", nothing)
     mouth === nothing && return (admittance=admittance, aperture=nothing, baffle=nothing)
-    any(component["kind"] == "electrodynamic_transducer" for component in components) &&
-        error("An infinite baffle cannot yet be combined with electrodynamic_transducers.")
+    String(mouth) in sources && error("The baffle aperture $(repr(mouth)) cannot also be a source.")
+    entries !== nothing && haskey(entries, mouth) && error("The baffle aperture $(repr(mouth)) cannot also be an absorbing wall.")
     aperture = findall(==(tag_of(mouth)), mesh.physical_tags)
     return (admittance=admittance, aperture=aperture, baffle=validate_baffle_aperture(mesh, aperture, symmetry_mode))
 end
@@ -1115,21 +1126,44 @@ end
 """The static near correction's plan for a compiled request, covering every requested frequency.
 
 `k_max` is the largest |k| the assembly will use, computed in the solve's own
-precision exactly as each frequency's wavenumber is.
+precision exactly as each frequency's wavenumber is. With
+`near_correction_above_band: "skip"` the plan covers a fixed band and the sweep
+leaves it out at higher frequencies; a request with none inside the band gets
+the band's largest |k| instead of a plan.
 """
 function compiled_near_correction_static_plan(mesh::BoundaryMesh{T}, symmetry_mode, near_options, frequencies_hz, sound_speed::T; damping::Real=0) where {T<:AbstractFloat}
     isempty(frequencies_hz) && error("The static near correction needs at least one frequency.")
-    # The complex-k formulation assembles at k (1 + i damping).
-    k_max = maximum(frequencies_hz) do frequency
-        k = abs((T(2pi) * T(frequency)) / sound_speed)
-        hypot(Float64(k), Float64(T(damping) * k))
-    end
-    return BeatEngineCore.build_near_correction_static_plan(
-        mesh, symmetry_mode; k_max=k_max,
+    moduli = [near_correction_modulus((T(2pi) * T(frequency)) / sound_speed, damping) for frequency in frequencies_hz]
+    k_max = maximum(moduli)
+    thresholds = (
         separation=near_options.separation, singular_closeness=near_options.singular_closeness,
         tier1_separation=near_options.tier1_separation, tier1_closeness=near_options.tier1_closeness,
     )
+    near_options.skip_above_band || return BeatEngineCore.build_near_correction_static_plan(
+        mesh, symmetry_mode; k_max=k_max, thresholds...)
+    # Covering a fixed band makes the plan independent of the request's frequencies, so the
+    # batches of one sweep share it and no result depends on which batch came first.
+    key = (T, mesh.vertices, mesh.faces, symmetry_mode, thresholds)
+    return lock(SKIP_BAND_PLAN_LOCK) do
+        cached = SKIP_BAND_PLAN[]
+        cached !== nothing && isequal(cached.key, key) && return cached.plan
+        SKIP_BAND_PLAN[] = nothing
+        band_k = BeatEngineCore.near_correction_static_skip_k(mesh, symmetry_mode; thresholds...)
+        minimum(moduli) <= band_k || return Float64(band_k)
+        plan = BeatEngineCore.build_near_correction_static_plan(
+            mesh, symmetry_mode; k_max=isfinite(band_k) ? band_k : k_max, thresholds...)
+        # An empty selection covers every frequency; its plan is built anew each time.
+        isfinite(band_k) && (SKIP_BAND_PLAN[] = (; key, plan))
+        plan
+    end
 end
+
+"""|k| as the assembly uses it, in the solve's own precision; complex k adds its damping."""
+near_correction_modulus(k::T, damping) where {T<:AbstractFloat} = hypot(Float64(abs(k)), Float64(T(damping) * abs(k)))
+
+# The last skip-mode plan (`near_correction_above_band`), for the next batch on the same mesh.
+const SKIP_BAND_PLAN = Ref{Any}(nothing)
+const SKIP_BAND_PLAN_LOCK = ReentrantLock()
 
 """
 Emit `large_panel_warning` for this frequency unless the request already has,
@@ -1172,11 +1206,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     )
     direct_cpu_assembly = backend == :cpu && requested_assembly == "direct_system"
     cpu_regular_kernel = backend == :cpu ? BeatEngineCore.beat_cpu_regular_kernel() : :scalar
-    formulation = BeatEngineCore.beat_cpu_formulation(get(options, "formulation", "burton_miller"))
-    formulation === :complex_k || get(options, "complex_k_shift", nothing) === nothing || error(
-        "complex_k_shift requires the complex_k formulation.",
-    )
-    complex_k_shift = Float64(something(get(options, "complex_k_shift", nothing), BeatEngineCore.BEAT_CPU_COMPLEX_K_SHIFT))
+    formulation, complex_k_shift = requested_bem_formulation(options)
     formulation === :burton_miller || direct_cpu_assembly || error(
         "The $formulation formulation needs the CPU backend with direct_system assembly.",
     )
@@ -1205,9 +1235,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     near_options === nothing || BeatEngineCore.require_near_correction_static_backend(backend)
     assembly_mode = direct_cpu_assembly || direct_cuda_assembly || direct_metal_assembly ? "direct_system" : "operator_matrices"
     symmetry_mode = BeatEngineCore.normalized_symmetry_mode(get(options, "symmetry", "off"))
-    symmetry_mode === :x_ground && (backend != :cpu || has_transducers) && error(
-        "x_ground symmetry needs the CPU backend and prescribed-velocity sources.",
-    )
+    symmetry_mode === :x_ground && backend != :cpu && error("x_ground symmetry needs the CPU backend.")
     sound_speed = FloatType(unbounded_region["sound_speed_m_per_s"])
     density = FloatType(unbounded_region["density_kg_per_m3"])
     sound_speed > zero(FloatType) && density > zero(FloatType) || error(
@@ -1226,10 +1254,12 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
         mesh, symmetry_mode;
         min_clearance_m=Float64(get(options, "ground_plane_min_clearance_m", 0.0)),
     )
+    boundary_options = exterior_boundary_options(
+        options, components, bem_domain.boundary_tag_by_id, mesh, symmetry_mode, FloatType)
     excitation_port_ids = String.(request["excitation_port_ids"])
     lumped = has_transducers ? exterior_motion_basis(
         system, excitation_port_ids, boundaries, bem_domain, mesh, unbounded_region, symmetry_mode,
-        symmetry_tolerance=symmetry_tolerance,
+        symmetry_tolerance=symmetry_tolerance, aperture=boundary_options.aperture,
     ) : nothing
     excitations = has_transducers ? lumped.basis : exterior_excitations(
         excitation_port_ids,
@@ -1240,8 +1270,6 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
         symmetry_mode,
         FloatType,
     )
-    boundary_options = exterior_boundary_options(
-        options, components, bem_domain.boundary_tag_by_id, mesh, symmetry_mode, FloatType)
     boundary_options.admittance === nothing && boundary_options.aperture === nothing || direct_cpu_assembly || error(
         "boundary_admittance and infinite_baffle_boundary_id need the CPU backend with direct_system assembly.",
     )
@@ -1251,13 +1279,20 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     base_order = Int(get(options, "quadrature_order", 4))
     singular_order = Int(get(options, "singular_order", 4))
     base_rule = triangle_rule(FloatType, base_order)
-    near_static = near_options === nothing ? nothing : compiled_near_correction_static_plan(
-        mesh, symmetry_mode, near_options, request["frequencies_hz"], sound_speed;
-        damping=formulation === :complex_k ? complex_k_shift : 0,
+    near_damping = formulation === :complex_k ? complex_k_shift : zero(FloatType)
+    near_options !== nothing && near_options.skip_above_band && backend != :cpu && error(
+        "near_correction_above_band \"skip\" needs the CPU backend.")
+    near_skip = near_options !== nothing && near_options.skip_above_band
+    near_plan = near_options === nothing ? nothing : compiled_near_correction_static_plan(
+        mesh, symmetry_mode, near_options, request["frequencies_hz"], sound_speed; damping=near_damping,
     )
+    near_static = near_plan isa Float64 ? nothing : near_plan
     metal_verified && BeatEngineCore.near_correction_static_require_converged(near_static)
+    # Frequencies above a skip-mode plan's band need the singular pairs it replaces.
+    full_singular_cache = near_static !== nothing && near_skip ?
+        build_singular_correction_cache(mesh, singular_order) : nothing
     singular_cache = BeatEngineCore.near_correction_static_filter_singular_cache(
-        build_singular_correction_cache(mesh, singular_order), near_static,
+        full_singular_cache === nothing ? build_singular_correction_cache(mesh, singular_order) : full_singular_cache, near_static,
     )
     identity_p1_p1 = direct_cuda_assembly ? nothing : assemble_l2_identity_matrix(
         mesh, p1_space, dp0_space, base_rule, :p1, :p1; symmetry_mode=symmetry_mode,
@@ -1333,7 +1368,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     rocm_quadrature_caches = Dict{Int,Any}()
     identity_cache = Dict{Int,Any}(base_order => (identity_p1_p1, identity_p1_dp0))
     cpu_field_cache_by_order = Dict{Int,Any}(base_order => cpu_field_cache)
-    cpu_assembly_cache_by_order = Dict{Int,Any}()
+    cpu_assembly_cache_by_order = Dict{Tuple{Int,Bool},Any}()
     # Every backend reports large panels; only CPU and Metal integrate them.
     large_panel_mesh_rules = LargePanelRules(mesh, singular_order)
     large_panel_rules = backend in (:cpu, :metal) ? large_panel_mesh_rules : nothing
@@ -1449,7 +1484,12 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
             else
                 field_cache
             end
-            selected_cpu_cache = backend == :cpu ? get!(cpu_assembly_cache_by_order, selection.order) do
+            near_covered = near_static !== nothing && (full_singular_cache === nothing ||
+                near_correction_modulus(wavenumber, near_damping) <= near_static.moments.k_max ||
+                isempty(near_static.moments.selection.pairs))
+            frequency_near_static = near_covered ? near_static : nothing
+            frequency_singular_cache = near_covered || full_singular_cache === nothing ? singular_cache : full_singular_cache
+            selected_cpu_cache = backend == :cpu ? get!(cpu_assembly_cache_by_order, (selection.order, near_covered)) do
                 build_beat_cpu_assembly_cache(
                     mesh,
                     p1_space,
@@ -1457,7 +1497,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                     rule;
                     singular_order=singular_order,
                     symmetry_mode=symmetry_mode,
-                    near_static=near_static,
+                    near_static=frequency_near_static,
                 )
             end : nothing
             selected_device_cache = device_cache
@@ -1488,7 +1528,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 cpu_direct_system = assemble_burton_miller_neumann_system_cpu(
                     mesh, p1_space, dp0_space, neumann_columns, wavenumber, rule;
                     identity_p1_p1=selected_identity[1], identity_p1_dp0=selected_identity[2],
-                    singular_order=singular_order, singular_cache=singular_cache,
+                    singular_order=singular_order, singular_cache=frequency_singular_cache,
                     cpu_cache=selected_cpu_cache, symmetry_mode=symmetry_mode,
                     regular_kernel=cpu_regular_kernel, singular_kernel=cpu_singular_kernel,
                     large_panels=large_panels, far_pairs=cpu_far_pairs,
@@ -1549,7 +1589,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                     device_cache=selected_device_cache,
                     return_device=accelerator_backend,
                     accelerator_quadrature=accelerator_backend,
-                    singular_cache=singular_cache,
+                    singular_cache=frequency_singular_cache,
                     cpu_cache=selected_cpu_cache,
                     cpu_regular_kernel=cpu_regular_kernel,
                     device_singular_cache=device_singular_cache,
@@ -1741,8 +1781,12 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 ),
             )
             # Present only with the correction on, so results without it keep their bytes.
-            near_static === nothing ||
-                (diagnostics["near_correction"] = BeatEngineCore.near_correction_static_diagnostics(near_static))
+            if near_plan isa Float64
+                diagnostics["near_correction"] = Dict{String,Any}("scheme" => "static", "k_max" => near_plan, "applied" => false)
+            elseif near_static !== nothing
+                diagnostics["near_correction"] = BeatEngineCore.near_correction_static_diagnostics(near_static)
+                full_singular_cache === nothing || (diagnostics["near_correction"]["applied"] = near_covered)
+            end
             metal_verified &&
                 (diagnostics["metal_verified_solve"] = BeatEngineCore.beat_verified_solve_diagnostics(dense_solve_report))
             if has_transducers
@@ -2345,11 +2389,7 @@ function electrodynamic_transducers_from_wire(
             error("fractional_symmetry_axes must not contain duplicates.")
         all(axis -> axis in ("x", "y"), fractional_symmetry_axes) ||
             error("fractional_symmetry_axes may contain only x and y.")
-        active_symmetry_axes = symmetry_mode == :x ?
-                               ["x"] :
-                               symmetry_mode == :xy ?
-                               ["x", "y"] :
-                               String[]
+        active_symmetry_axes = [("x", "y")[axis] for axis in BeatEngineCore.symmetry_active_axes(symmetry_mode)]
         all(axis -> axis in active_symmetry_axes, fractional_symmetry_axes) ||
             error("fractional_symmetry_axes must be active in the selected symmetry mode.")
         completion_factor == 2^length(fractional_symmetry_axes) || error(
@@ -2365,9 +2405,7 @@ function electrodynamic_transducers_from_wire(
         represented_images = completion_factor * orbit_count
         # Rigid-ground images alter only the exterior Green function. They do
         # not create another physical FEM volume or transducer.
-        expected_images = symmetry_mode == :ground ?
-                          1 :
-                          BeatEngineCore.symmetry_reduction_factor(symmetry_mode)
+        expected_images = BeatEngineCore.physical_copy_count(symmetry_mode)
         represented_images == expected_images || error(
             "Electrodynamic component $(repr(String(component["id"]))) represents " *
             "$represented_images symmetry images, but $(String(symmetry_mode)) symmetry " *
@@ -2928,6 +2966,8 @@ function solve_request_impl(request; event_mode=false)
     cancel_path = get(request, "cancel_path", nothing)
     cancel_requested() = cancel_path !== nothing && isfile(String(cancel_path))
     cancel_requested() && return (cancelled=true, solved_count=0)
+    # A sweep's batches follow each other; another kind of solve has no use for the kept plan.
+    get(get(request, "solver_options", Dict()), "near_correction_above_band", "refuse") == "skip" || (SKIP_BAND_PLAN[] = nothing)
     system = request["compiled_system"]
     meshes = system["meshes"]
     regions = system["regions"]
@@ -2965,7 +3005,9 @@ function solve_request_impl(request; event_mode=false)
                 error("Interface radiation requires finite observation points with shape (point, 3).")
         end
     end
-    isempty(bounded_regions) || refuse_exterior_bem_options(get(request, "solver_options", Dict{String,Any}()))
+    isempty(bounded_regions) || refuse_exterior_bem_options(
+        get(request, "solver_options", Dict{String,Any}()), !isempty(unbounded_regions),
+    )
     isempty(unbounded_regions) && return solve_interior_request(
         request,
         system,
@@ -3010,6 +3052,8 @@ function solve_request_impl(request; event_mode=false)
     bem_backend = Symbol(lowercase(String(get(solver_options, "bem_backend", "cpu"))))
     bem_backend in (:cpu, :cuda, :rocm, :metal) ||
         error("Unsupported coupled BEM backend: $bem_backend. Expected cpu, cuda, rocm, or metal.")
+    bem_formulation, complex_k_shift = requested_bem_formulation(solver_options)
+    BeatEngineCore.beat_coupled_formulation(bem_formulation, bem_backend)
     symmetry_mode = BeatEngineCore.normalized_symmetry_mode(
         get(solver_options, "symmetry", "off"),
     )
@@ -3255,8 +3299,10 @@ function solve_request_impl(request; event_mode=false)
             "The static near correction is built once per request and needs the frequency-invariant cache. Set " *
             "cache_frequency_invariant to true, or turn the near correction off.",
         )
+        near_options.skip_above_band && error("near_correction_above_band \"skip\" requires an exterior system.")
         near_static = compiled_near_correction_static_plan(
-            bem_mesh, symmetry_mode, near_options, request["frequencies_hz"], sound_speed,
+            bem_mesh, symmetry_mode, near_options, request["frequencies_hz"], sound_speed;
+            damping=bem_formulation === :complex_k ? complex_k_shift : 0,
         )
     end
     coupled_bem_assembly = Symbol(lowercase(String(get(solver_options, "coupled_bem_assembly", "auto"))))
@@ -3391,6 +3437,7 @@ function solve_request_impl(request; event_mode=false)
                                  quadrature_selections[index].order,
         singular_order=singular_order,
         cpu_regular_kernel=coupled_cpu_regular_kernel,
+        bem_formulation, complex_k_shift,
     )
     # Two more combined operator sets (the one queued and the one being built) live beside the
     # sweep's own: the dense Burton-Miller matrix, its right-hand-side operator and `-C Q`.
@@ -3468,6 +3515,7 @@ function solve_request_impl(request; event_mode=false)
                     allow_transducer_condensation=!rom_requested &&
                         isnothing(get(solver_options, "speaker_rom_rank_experiment", nothing)),
                     cpu_regular_kernel=coupled_cpu_regular_kernel,
+                    bem_formulation, complex_k_shift,
                     bem_operators=sweep_pipeline === nothing ? nothing :
                                   () -> take_sweep_assembly!(sweep_pipeline, frequency_index - sweep_pipeline_start + 1),
                 )
@@ -3492,6 +3540,7 @@ function solve_request_impl(request; event_mode=false)
                     coupled_bem_image_fusion=coupled_bem_image_fusion,
                     coupled_bem_max_registers=coupled_bem_max_registers,
                     cpu_regular_kernel=coupled_cpu_regular_kernel,
+                    bem_formulation, complex_k_shift,
                     bulk_loss_factor_by_vertex=fem_domains.bulk_loss_factor_by_vertex,
                     wall_impedances=fem_domains.wall_impedances,
                     thermoviscous_walls=fem_domains.thermoviscous_walls,
@@ -3921,6 +3970,8 @@ function solve_request_impl(request; event_mode=false)
                     coupled_system.condensation.analysis_reused,
                 "symmetry" => String(symmetry_mode),
                 "formulation" => String(coupled_system.formulation),
+                "bem_formulation" => String(coupled_system.bem_formulation),
+                "complex_k_shift" => coupled_system.complex_k_shift,
                 "interface_flux_discretization" => "power_consistent_projected_dp0",
                 "flux_conservation_measure" => "FEM geometric area versus BEM geometric area",
                 "interface_transfer_normalized_eigenvalue_floor" =>
@@ -4503,6 +4554,7 @@ function run_worker()
             validate_worker_submission(submission)
             if get(submission, "operation", "solve") == "reclaim"
                 cleanup_started = time_ns()
+                SKIP_BAND_PLAN[] = nothing
                 reclaim_accelerator_memory!()
                 requests_since_cleanup = 0
                 println(JSON.json(Dict("type" => "completed", "worker_cleanup" => Dict(

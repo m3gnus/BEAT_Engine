@@ -168,8 +168,8 @@ function impedance_outputs(request)
             lowercase(String(get(options, "precision", "float32"))) == "float64" &&
             fail("request.solver_options.bem_backend",
                 "exterior electrodynamic_transducers cannot use Metal: float64 BEM is unsupported; use CPU")
-        lowercase(strip(String(get(options, "symmetry", "off")))) in ("off", "ground", "x", "xy") ||
-            fail("request.solver_options.symmetry", "exterior electrodynamic_transducers support only off, ground, x and xy symmetry")
+        lowercase(strip(String(get(options, "symmetry", "off")))) in ("off", "ground", "x", "xy", "x_ground") ||
+            fail("request.solver_options.symmetry", "exterior electrodynamic_transducers support only off, ground, x, xy and x_ground symmetry")
     end
     for output in request["outputs"]
         quantity = output["quantity"]

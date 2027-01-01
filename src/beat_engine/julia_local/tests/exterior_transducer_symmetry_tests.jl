@@ -5,13 +5,6 @@ include(joinpath(@__DIR__, "..", "BeatEngineCompiledDriver.jl"))
 include(joinpath(@__DIR__, "exterior_test_helpers.jl"))
 include(joinpath(@__DIR__, "exterior_transducer_helpers.jl"))
 
-function cut_mesh(mesh,axes)
-    indices=findall(f -> all(mesh.vertices[v][a]>=0 for v in f for a in axes),mesh.faces)
-    vertices=sort(unique(vcat([collect(mesh.faces[i]) for i in indices]...)))
-    map=Dict(v=>i for (i,v) in enumerate(vertices))
-    BoundaryMesh(mesh.vertices[vertices],[ntuple(j->map[mesh.faces[i][j]],3) for i in indices],mesh.physical_tags[indices])
-end
-
 function symmetry_request(file,mode,completion,orbit)
     r=driver_request(file);r["frequencies_hz"]=[100.,600.]
     r["solver_options"]["symmetry"]=mode

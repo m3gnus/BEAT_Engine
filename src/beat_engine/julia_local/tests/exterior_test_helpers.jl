@@ -30,6 +30,14 @@ function join_meshes(meshes...)
     BoundaryMesh(vertices, faces, tags)
 end
 
+# What lies on the positive side of planes through the origin.
+function cut_mesh(mesh,axes)
+    indices=findall(f -> all(mesh.vertices[v][a]>=0 for v in f for a in axes),mesh.faces)
+    vertices=sort(unique(vcat([collect(mesh.faces[i]) for i in indices]...)))
+    map=Dict(v=>i for (i,v) in enumerate(vertices))
+    BoundaryMesh(mesh.vertices[vertices],[ntuple(j->map[mesh.faces[i][j]],3) for i in indices],mesh.physical_tags[indices])
+end
+
 function pressure_columns(mesh, excitations, omega, rho, c; symmetry=:off, order=4)
     p1,dp0 = build_p1_space(mesh),build_dp0_space(mesh)
     rule = order == 4 ? triangle_rule(Float64,4) : tensor_triangle_rule(Float64,order)

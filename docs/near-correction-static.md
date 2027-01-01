@@ -222,7 +222,7 @@ then does two things:
 
 The fused CPU system also solves the standard and complex-k equations
 (`docs/Exterior Formulations and Boundaries.md`). They take `-D` and `-S` from
-the same moments; complex k contracts them at `k (1 + i shift)`, and the plan's
+the same moments; complex k contracts them at `k + i shift |k|`, and the plan's
 `k_max` covers its modulus. Far pairs never hold a pair of P, absorbing walls
 and the throat-side operators of an infinite baffle use the corrected blocks,
 and the aperture's own single layer keeps its separate rules.
@@ -231,8 +231,9 @@ and the aperture's own single layer keeps its separate rules.
 |---|---|---|
 | CPU four operators, scalar and SIMD regular kernels | per-test sorted lists | host scatter |
 | CPU fused Burton-Miller (WG's default exterior), scalar and SIMD | per-test sorted lists | host scatter with q |
-| CPU condensed coupled (own regular fork) | per-test lists, per transform | host scatter |
-| CPU monolithic coupled | through the four-operator assembly | host scatter |
+| CPU condensed coupled, Burton-Miller (own regular fork) | per-test lists, per transform | host scatter |
+| CPU monolithic coupled, Burton-Miller | through the four-operator assembly | host scatter |
+| CPU coupled, standard and complex k (condensed and monolithic) | through the fused assembly, per-test sorted lists | host scatter |
 | Metal four operators (pair_gather) | one bit per pair and transform | host edit of the device operators |
 | Metal fused Burton-Miller | same bitmap | host edit of the system and right-hand side |
 | Metal combined coupled | same bitmap | host edit of A and the retained -C |
@@ -286,13 +287,27 @@ it report `near_correction` and warn.
 **Requests.** `solver_options.near_correction_enabled` (default false),
 `near_correction_scheme` (`"static"`, the only scheme compiled solves run),
 `near_correction_separation` (0.5) and `near_correction_singular_closeness`
-(0.3); the tier 1 split (0.1, 0.15) is fixed, pulled down with a smaller
+(0.3); `near_correction_above_band` (`"refuse"`, or `"skip"` on the exterior
+CPU backend); the tier 1 split (0.1, 0.15) is fixed, pulled down with a smaller
 band limit. The worker advertises `near_correction_schemes` per backend (CPU
 and Metal: `static`) and lists none for a backend it cannot run the scheme on:
 CUDA, ROCm, Metal in a worker that has not loaded it, and Metal when
 `BLAB_METAL_*` selects a mode without the exclusion bitmap. Negotiation then
 refuses the request before submission. Results carry the selection counts, thresholds, `k_max`,
 term count and build time in `diagnostics.near_correction`.
+
+**Skip mode.** With `near_correction_above_band: "skip"`, low
+frequencies get the correction and the others are solved without it: up to
+`k * reach = 4` for the longest pair, or to k = 37 (2 kHz in air) if that is
+higher and within the moments' limit of 12.
+`diagnostics.near_correction.applied` says which. On a quarter horn with a 5 mm
+wall (7,400 triangles, longest pair 104 mm, so up to 2.1 kHz) the standard
+equation's largest difference from Burton-Miller within 60 degrees fell from
+1.35 to 0.06 dB at 140 Hz and from 0.13 to 0.05 dB at 2 kHz; Burton-Miller itself
+moved by less than 0.01 dB. The plan covers that fixed band whatever the
+request's frequencies, and the worker keeps the last one, so the batches of a
+sweep build it once. A solve without skip mode frees it. Workers list `near_correction_above_band` under
+`exterior_bem_options`.
 
 Both compiled bundles' precompile workloads solve near-on requests (a thin
 slab with tier 1 and band pairs, both exterior assemblies and precisions, and

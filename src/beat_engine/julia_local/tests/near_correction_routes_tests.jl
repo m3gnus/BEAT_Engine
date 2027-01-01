@@ -352,6 +352,30 @@ end
     end
 end
 
+@testset "static near correction in a coupled system's pressure equation" begin
+    mesh = case_mesh(:x)
+    p1, dp0 = B.build_p1_space(mesh), B.build_dp0_space(mesh)
+    rule = B.triangle_rule(Float64, 2)
+    k, shift = 2pi * 900 / 343, 0.02
+    plan = B.build_near_correction_static_plan(mesh, :x; k_max=k * hypot(1, shift))
+    singular = B.near_correction_static_filter_singular_cache(B.build_singular_correction_cache(mesh, 4), plan)
+    identity = (B.assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :p1; symmetry_mode=:x),
+                B.assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :dp0; symmetry_mode=:x))
+    prepared = (; p1, dp0, rule, identity_p1_p1=identity[1], identity_p1_dp0=identity[2], singular_cache=singular,
+        cpu_assembly_cache=B.build_beat_cpu_assembly_cache(mesh, p1, dp0, rule; singular_order=4, symmetry_mode=:x, near_static=plan),
+        symmetry_mode=:x)
+    q = ComplexF64.(reshape([sin(i) for i in 1:dp0.global_dof_count], :, 1))
+    for formulation in (:standard, :complex_k), kernel in (:scalar, :simd)
+        coupled = B.assemble_coupled_pressure_equation_cpu(mesh, prepared, k, 4; formulation, complex_k_shift=shift, regular_kernel=kernel)
+        exterior(near) = B.assemble_burton_miller_neumann_system_cpu(mesh, p1, dp0, q, k, rule;
+            identity_p1_p1=identity[1], identity_p1_dp0=identity[2], singular_order=4, symmetry_mode=:x,
+            regular_kernel=kernel, singular_kernel=kernel, near_static=near, formulation, complex_k_shift=shift)
+        on, off = exterior(plan), exterior(nothing)
+        @test relative(coupled.lhs, on.matrix) < 1e-13 && relative(coupled.rhs_operator * q, on.rhs) < 1e-12
+        @test relative(coupled.lhs, off.matrix) > 1e-4
+    end
+end
+
 @testset "static near correction inside a baffled cavity" begin
     slab = slab_mesh(n=3)
     # The cavity's normals point inwards; its top is the mouth.
@@ -539,7 +563,7 @@ end
     @test B.near_correction_static_options(Dict{String,Any}()) === nothing
     @test B.near_correction_static_options(Dict{String,Any}("near_correction_enabled" => false)) === nothing
     defaults = B.near_correction_static_options(options())
-    @test defaults == (separation=0.5, singular_closeness=0.3, tier1_separation=0.1, tier1_closeness=0.15)
+    @test defaults == (separation=0.5, singular_closeness=0.3, tier1_separation=0.1, tier1_closeness=0.15, skip_above_band=false)
     @test B.near_correction_static_options(options("near_correction_separation" => 0.05)).tier1_separation == 0.05
     @test occursin("implements \"static\"", message(() -> B.near_correction_static_options(
         options("near_correction_scheme" => "tensor"))))
