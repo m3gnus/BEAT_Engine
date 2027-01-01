@@ -58,6 +58,13 @@ function BeatCpuPanelSources(drives::Matrix{Complex{T}}, dp0_space::DP0Space, wa
     return BeatCpuPanelSources{T}(drives, wall, column, length(something(aperture, Int[])))
 end
 
+# Sources that keep every column of R and apply it to nothing: the right-hand
+# side of a pass is then R itself, one column per DP0 dof.
+function _beat_cpu_operator_sources(::Type{T}, dp0_space::DP0Space) where {T<:AbstractFloat}
+    count = dp0_space.global_dof_count
+    return BeatCpuPanelSources{T}(zeros(Complex{T}, count, 0), zeros(Complex{T}, count), collect(1:count), count)
+end
+
 # Whether a block of trial elements needs the right-hand operator at all.
 @inline function _beat_cpu_block_driven(q_neumann, dp0_dofs, off::Int, m::Int)
     driven = false

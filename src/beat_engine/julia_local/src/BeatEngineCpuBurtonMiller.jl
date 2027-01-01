@@ -17,8 +17,9 @@
 # combined form costs one FMA into one, because the hypersingular curl term
 # carries no basis product and can be summed once and added after the loop.
 #
-# The four-operator path stays for the coupled FEM/LEM solver and for any
-# operator preconditioner. This is an exterior-only fast path.
+# The four-operator path stays for Burton-Miller in the coupled FEM/LEM solver and
+# for any operator preconditioner. Coupled standard and complex_k solves use this
+# path, through assemble_coupled_pressure_equation_cpu.
 #
 # Every stage is test-element owned exactly as the four-operator assembly is,
 # so the same colouring keeps the threaded writes race-free.
@@ -321,12 +322,15 @@ function assemble_burton_miller_neumann_system_cpu(
         cpu_cache.singular_order == singular_order || error("CPU assembly cache singular order does not match the requested order.")
         cpu_cache.rule == rule || error("CPU assembly cache quadrature rule does not match the requested rule.")
     end
+    q_neumann isa BeatCpuPanelSources && (wall_ratio !== nothing || aperture !== nothing) &&
+        error("Prepared panel sources already hold their walls and aperture.")
     q_host = q_neumann isa AbstractMatrix ? q_neumann : reshape(q_neumann, :, 1)
     size(q_host, 1) == dp0_space.global_dof_count ||
         error("Fused CPU Burton-Miller assembly needs one Neumann row per DP0 dof.")
-    q_drives = Matrix{Complex{T}}(q_host)
+    q_drives = q_neumann isa BeatCpuPanelSources ? q_neumann.drives : Matrix{Complex{T}}(q_host)
     drive_count = size(q_drives, 2)
-    q_complex = wall_ratio === nothing && aperture === nothing ? q_drives :
+    q_complex = q_neumann isa BeatCpuPanelSources ? q_neumann :
+        wall_ratio === nothing && aperture === nothing ? q_drives :
         BeatCpuPanelSources(q_drives, dp0_space, wall_ratio, aperture)
 
     indices = cpu_cache === nothing ? collect(element_indices) : cpu_cache.indices
@@ -550,6 +554,43 @@ function assemble_burton_miller_neumann_system_cpu(
         aperture=aperture,
         aperture_flux=aperture_flux,
     )
+end
+
+"""
+    assemble_coupled_pressure_equation_cpu(mesh, prepared, k, singular_order; formulation, ...)
+
+The exterior half of a coupled FEM-BEM system under `:standard` or `:complex_k`:
+`(lhs, rhs_operator)` with `lhs * p = rhs_operator * q` for any DP0 `q`. `prepared`
+is a coupled cache. Unlike Burton-Miller's four operators this needs neither
+hypersingular nor adjoint. It uses the fixed quadrature rules of the other
+coupled solves: no large-panel rules and no far pairs.
+"""
+function assemble_coupled_pressure_equation_cpu(
+    mesh::BoundaryMesh{T}, prepared, k::T, singular_order::Int;
+    formulation::Symbol, complex_k_shift::Real=BEAT_CPU_COMPLEX_K_SHIFT, regular_kernel::Symbol=:scalar,
+) where {T<:AbstractFloat}
+    formulation in (:standard, :complex_k) || error("The $formulation formulation is not a pressure equation.")
+    system = assemble_burton_miller_neumann_system_cpu(
+        mesh, prepared.p1, prepared.dp0, _beat_cpu_operator_sources(T, prepared.dp0), k, prepared.rule;
+        identity_p1_p1=prepared.identity_p1_p1, identity_p1_dp0=prepared.identity_p1_dp0,
+        singular_order, singular_cache=prepared.singular_cache, cpu_cache=prepared.cpu_assembly_cache,
+        symmetry_mode=prepared.symmetry_mode, regular_kernel, singular_kernel=regular_kernel,
+        formulation, complex_k_shift,
+    )
+    return (lhs=system.matrix, rhs_operator=system.rhs)
+end
+
+"""
+    beat_coupled_formulation(formulation, bem_backend)
+
+`formulation` if a coupled solve supports it on `bem_backend`; an error otherwise.
+"""
+function beat_coupled_formulation(formulation, bem_backend::Symbol)
+    formulation = beat_cpu_formulation(formulation)
+    formulation === :burton_miller || bem_backend === :cpu || error(
+        "The $formulation formulation of a coupled system needs the CPU backend; got $bem_backend.",
+    )
+    return formulation
 end
 
 function beat_cpu_lu_refinement_steps()

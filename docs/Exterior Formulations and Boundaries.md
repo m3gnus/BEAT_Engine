@@ -2,7 +2,8 @@
 
 These options apply to exterior compiled systems on the CPU backend with
 `burton_miller_assembly: "direct_system"` (the default). Every other
-combination is refused, except that `x_ground` and `near_correction_above_band` also accept `operator_matrices`. They work with `off`, `x` and `xy` symmetry; `ground`
+combination is refused, except that `x_ground` and `near_correction_above_band` also accept
+`operator_matrices` and that coupled FEM-BEM systems accept [the formulation](#coupled-systems). They work with `off`, `x` and `xy` symmetry; `ground`
 and `x_ground` work with everything except a baffle.
 
 | solver option | default | meaning |
@@ -35,6 +36,30 @@ It needs the CPU backend. Coupled interiors are refused.
   `8.7 * shift * k * L` dB over a length `L`. At the default shift that is
   1.3 dB along a 0.3 m horn at 5.5 kHz, and more at higher frequency. The field
   is evaluated at the real k.
+
+### Coupled systems
+
+A system with enclosed air (`coupled_fem_bem_lem`) takes `formulation` and
+`complex_k_shift` too, on the CPU backend, with or without electrodynamic
+transducers. Workers announce this separately under `coupled_bem_options`.
+Without an exterior region there is no boundary equation, so the options are
+refused. Coupled systems always use the fixed quadrature rules.
+
+With `complex_k` only the kernels of the boundary integrals use the shifted k.
+The enclosed air, the interface conditions, the source scaling, the lumped
+parts and the field use the real k. The shift is there to move the false
+resonances of the boundary equation, which the FEM equation does not have; in
+the enclosed air it would add loss to a real cavity, and a model that wants loss
+there has `bulk_loss_factor`. Sound on the exterior side, such as in a horn
+meshed as boundary, is damped as described above.
+
+On the coupled test models the three formulations agree within 1% in pressure,
+net flow through the interface, cone velocity and current. Flux at single points
+of the interface differs by about 10% on a coarse mesh, because it is singular at
+the rim; on refined meshes all of these gaps shrink with the element size.
+
+The diagnostic `formulation` names how the FEM unknowns were eliminated, so the
+boundary equation is reported as `bem_formulation`, with `complex_k_shift`.
 
 ## Absorbing walls
 
@@ -95,6 +120,8 @@ qualified.
 
 ## Tests
 
+`coupled_formulation_tests.jl` compares the three formulations on a coupled
+model with a transducer, and the condensed with the full coupled system.
 `cpu_boundary_condition_tests.jl` compares all three formulations with plane
 waves in a tube, with the end correction of a flanged pipe, with energy balance
 and with a mirrored full mesh. `tests/test_exterior_bem_options.py` runs the

@@ -1022,11 +1022,22 @@ function exterior_metal_field_output_batch(outputs, points_by_output::Dict{Strin
     return (; point_sets, indices)
 end
 
-# Only exterior requests read these, and ignoring one would answer another question.
-function refuse_exterior_bem_options(options)
-    get(options, "complex_k_shift", nothing) === nothing || error("complex_k_shift requires an exterior system.")
+# The requested BEM formulation and the shift of k that only complex_k uses.
+function requested_bem_formulation(options)
     formulation = BeatEngineCore.beat_cpu_formulation(get(options, "formulation", "burton_miller"))
-    formulation === :burton_miller || error("The $formulation formulation requires an exterior system.")
+    formulation === :complex_k || get(options, "complex_k_shift", nothing) === nothing || error(
+        "complex_k_shift requires the complex_k formulation.",
+    )
+    shift = Float64(something(get(options, "complex_k_shift", nothing), BeatEngineCore.BEAT_CPU_COMPLEX_K_SHIFT))
+    return formulation, shift
+end
+
+# Systems with bounded air do not read these, and ignoring one would answer another
+# question. A coupled system (`has_exterior`) reads the formulation.
+function refuse_exterior_bem_options(options, has_exterior::Bool)
+    formulation, _ = requested_bem_formulation(options)
+    has_exterior || formulation === :burton_miller ||
+        error("The $formulation formulation requires an exterior region.")
     isempty(something(get(options, "boundary_admittance", nothing), ())) ||
         error("boundary_admittance requires an exterior system.")
     get(options, "infinite_baffle_boundary_id", nothing) === nothing ||
@@ -1187,11 +1198,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     )
     direct_cpu_assembly = backend == :cpu && requested_assembly == "direct_system"
     cpu_regular_kernel = backend == :cpu ? BeatEngineCore.beat_cpu_regular_kernel() : :scalar
-    formulation = BeatEngineCore.beat_cpu_formulation(get(options, "formulation", "burton_miller"))
-    formulation === :complex_k || get(options, "complex_k_shift", nothing) === nothing || error(
-        "complex_k_shift requires the complex_k formulation.",
-    )
-    complex_k_shift = Float64(something(get(options, "complex_k_shift", nothing), BeatEngineCore.BEAT_CPU_COMPLEX_K_SHIFT))
+    formulation, complex_k_shift = requested_bem_formulation(options)
     formulation === :burton_miller || direct_cpu_assembly || error(
         "The $formulation formulation needs the CPU backend with direct_system assembly.",
     )
@@ -2969,7 +2976,9 @@ function solve_request_impl(request; event_mode=false)
                 error("Interface radiation requires finite observation points with shape (point, 3).")
         end
     end
-    isempty(bounded_regions) || refuse_exterior_bem_options(get(request, "solver_options", Dict{String,Any}()))
+    isempty(bounded_regions) || refuse_exterior_bem_options(
+        get(request, "solver_options", Dict{String,Any}()), !isempty(unbounded_regions),
+    )
     isempty(unbounded_regions) && return solve_interior_request(
         request,
         system,
@@ -3014,6 +3023,8 @@ function solve_request_impl(request; event_mode=false)
     bem_backend = Symbol(lowercase(String(get(solver_options, "bem_backend", "cpu"))))
     bem_backend in (:cpu, :cuda, :rocm, :metal) ||
         error("Unsupported coupled BEM backend: $bem_backend. Expected cpu, cuda, rocm, or metal.")
+    bem_formulation, complex_k_shift = requested_bem_formulation(solver_options)
+    BeatEngineCore.beat_coupled_formulation(bem_formulation, bem_backend)
     symmetry_mode = BeatEngineCore.normalized_symmetry_mode(
         get(solver_options, "symmetry", "off"),
     )
@@ -3261,7 +3272,8 @@ function solve_request_impl(request; event_mode=false)
         )
         near_options.skip_above_band && error("near_correction_above_band \"skip\" requires an exterior system.")
         near_static = compiled_near_correction_static_plan(
-            bem_mesh, symmetry_mode, near_options, request["frequencies_hz"], sound_speed,
+            bem_mesh, symmetry_mode, near_options, request["frequencies_hz"], sound_speed;
+            damping=bem_formulation === :complex_k ? complex_k_shift : 0,
         )
     end
     coupled_bem_assembly = Symbol(lowercase(String(get(solver_options, "coupled_bem_assembly", "auto"))))
@@ -3396,6 +3408,7 @@ function solve_request_impl(request; event_mode=false)
                                  quadrature_selections[index].order,
         singular_order=singular_order,
         cpu_regular_kernel=coupled_cpu_regular_kernel,
+        bem_formulation, complex_k_shift,
     )
     # Two more combined operator sets (the one queued and the one being built) live beside the
     # sweep's own: the dense Burton-Miller matrix, its right-hand-side operator and `-C Q`.
@@ -3473,6 +3486,7 @@ function solve_request_impl(request; event_mode=false)
                     allow_transducer_condensation=!rom_requested &&
                         isnothing(get(solver_options, "speaker_rom_rank_experiment", nothing)),
                     cpu_regular_kernel=coupled_cpu_regular_kernel,
+                    bem_formulation, complex_k_shift,
                     bem_operators=sweep_pipeline === nothing ? nothing :
                                   () -> take_sweep_assembly!(sweep_pipeline, frequency_index - sweep_pipeline_start + 1),
                 )
@@ -3497,6 +3511,7 @@ function solve_request_impl(request; event_mode=false)
                     coupled_bem_image_fusion=coupled_bem_image_fusion,
                     coupled_bem_max_registers=coupled_bem_max_registers,
                     cpu_regular_kernel=coupled_cpu_regular_kernel,
+                    bem_formulation, complex_k_shift,
                     bulk_loss_factor_by_vertex=fem_domains.bulk_loss_factor_by_vertex,
                     wall_impedances=fem_domains.wall_impedances,
                     thermoviscous_walls=fem_domains.thermoviscous_walls,
@@ -3926,6 +3941,8 @@ function solve_request_impl(request; event_mode=false)
                     coupled_system.condensation.analysis_reused,
                 "symmetry" => String(symmetry_mode),
                 "formulation" => String(coupled_system.formulation),
+                "bem_formulation" => String(coupled_system.bem_formulation),
+                "complex_k_shift" => coupled_system.complex_k_shift,
                 "interface_flux_discretization" => "power_consistent_projected_dp0",
                 "flux_conservation_measure" => "FEM geometric area versus BEM geometric area",
                 "interface_transfer_normalized_eigenvalue_floor" =>

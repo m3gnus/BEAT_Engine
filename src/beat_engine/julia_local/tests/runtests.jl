@@ -107,6 +107,7 @@ end
 include(joinpath(@__DIR__, "coupled_solver_tests.jl"))
 include(joinpath(@__DIR__, "speaker_rom_tests.jl"))
 include(joinpath(@__DIR__, "coupled_condensed_tests.jl"))
+include(joinpath(@__DIR__, "coupled_formulation_tests.jl"))
 include(joinpath(@__DIR__, "cpu_simd_kernel_tests.jl"))
 include(joinpath(@__DIR__, "cpu_boundary_condition_tests.jl"))
 include(joinpath(@__DIR__, "near_correction_routes_tests.jl"))
