@@ -186,7 +186,8 @@ end
 
 # One dispatch of a source-compiled kernel into Metal.jl's open batch, so it keeps its order
 # with the `@metal` launches around it. The batch holds the buffers until the GPU is done.
-function _metal_tile_launch!(queue, pipeline::MTL.MTLComputePipelineState, width::Int, height::Int, arguments...)
+# The pool frees Metal's temporary objects, as Metal.jl does in its own launches.
+Metal.@autoreleasepool function _metal_tile_launch!(queue, pipeline::MTL.MTLComputePipelineState, width::Int, height::Int, arguments...)
     encoder = Metal.compute_encoder(queue)
     try
         Metal.set_pipeline!(queue, encoder, pipeline)
