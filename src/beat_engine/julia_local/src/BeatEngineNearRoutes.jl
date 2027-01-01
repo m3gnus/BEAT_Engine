@@ -302,6 +302,7 @@ end
 
 """Contract P at signed wavenumber `k` and call `f(rows, columns, dp0, block)` for every pair:
 the test face's P1 rows, the trial face's P1 columns and DP0 column, and its four blocks.
+Returns how many pairs `f` received.
 
 The block buffer comes from the plan's pool and goes back to it, so a sweep does
 not allocate one per frequency (26 MB on a 67,688-pair plan); concurrent callers
@@ -312,18 +313,20 @@ function _near_static_foreach_block(f, plan::NearCorrectionStaticPlan, p1_space:
     blocks = lock(plan.block_lock) do
         isempty(plan.block_buffers) ? Vector{NearCorrectionStaticBlocks}(undef, count) : pop!(plan.block_buffers)
     end
+    applied = 0
     try
         _near_static_contract!(blocks, plan, k)
         @inbounds for (index, pair) in enumerate(plan.moments.selection.pairs)
             f(p1_space.local_to_global[pair.test_index], p1_space.local_to_global[pair.trial_index],
               dp0_space.local_to_global[pair.trial_index], blocks[index])
+            applied += 1
         end
     finally
         lock(plan.block_lock) do
             length(plan.block_buffers) < _NEAR_STATIC_KEPT_BUFFERS && push!(plan.block_buffers, blocks)
         end
     end
-    return count
+    return applied
 end
 
 """Add P's blocks at signed wavenumber `k` to the four operators (standard, untransposed storage).
