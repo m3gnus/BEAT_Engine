@@ -1107,21 +1107,41 @@ end
 """The static near correction's plan for a compiled request, covering every requested frequency.
 
 `k_max` is the largest |k| the assembly will use, computed in the solve's own
-precision exactly as each frequency's wavenumber is.
+precision exactly as each frequency's wavenumber is. With
+`near_correction_above_band: "skip"` the plan covers a fixed band, and the
+sweep leaves it out at higher frequencies.
 """
 function compiled_near_correction_static_plan(mesh::BoundaryMesh{T}, symmetry_mode, near_options, frequencies_hz, sound_speed::T; damping::Real=0) where {T<:AbstractFloat}
     isempty(frequencies_hz) && error("The static near correction needs at least one frequency.")
-    # The complex-k formulation assembles at k (1 + i damping).
-    k_max = maximum(frequencies_hz) do frequency
-        k = abs((T(2pi) * T(frequency)) / sound_speed)
-        hypot(Float64(k), Float64(T(damping) * k))
-    end
-    return BeatEngineCore.build_near_correction_static_plan(
-        mesh, symmetry_mode; k_max=k_max,
+    k_max = maximum(frequency -> near_correction_modulus((T(2pi) * T(frequency)) / sound_speed, damping), frequencies_hz)
+    thresholds = (
         separation=near_options.separation, singular_closeness=near_options.singular_closeness,
         tier1_separation=near_options.tier1_separation, tier1_closeness=near_options.tier1_closeness,
     )
+    near_options.skip_above_band || return BeatEngineCore.build_near_correction_static_plan(
+        mesh, symmetry_mode; k_max=k_max, thresholds...)
+    # Covering a fixed band makes the plan independent of the request's frequencies, so the
+    # batches of one sweep share it and no result depends on which batch came first.
+    key = (mesh.vertices, mesh.faces, symmetry_mode, thresholds)
+    return lock(SKIP_BAND_PLAN_LOCK) do
+        cached = SKIP_BAND_PLAN[]
+        cached !== nothing && isequal(cached.key, key) && return cached.plan
+        SKIP_BAND_PLAN[] = nothing
+        band_k = BeatEngineCore.near_correction_static_skip_k(mesh, symmetry_mode; thresholds...)
+        plan = BeatEngineCore.build_near_correction_static_plan(
+            mesh, symmetry_mode; k_max=isfinite(band_k) ? band_k : k_max, thresholds...)
+        # An empty selection covers every frequency; its plan is built anew each time.
+        isfinite(band_k) && (SKIP_BAND_PLAN[] = (; key, plan))
+        plan
+    end
 end
+
+"""|k| as the assembly uses it, in the solve's own precision; complex k adds its damping."""
+near_correction_modulus(k::T, damping) where {T<:AbstractFloat} = hypot(Float64(abs(k)), Float64(T(damping) * abs(k)))
+
+# The last skip-mode plan (`near_correction_above_band`), for the next batch on the same mesh.
+const SKIP_BAND_PLAN = Ref{Any}(nothing)
+const SKIP_BAND_PLAN_LOCK = ReentrantLock()
 
 """
 Emit `large_panel_warning` for this frequency unless the request already has,
@@ -1235,12 +1255,17 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     base_order = Int(get(options, "quadrature_order", 4))
     singular_order = Int(get(options, "singular_order", 4))
     base_rule = triangle_rule(FloatType, base_order)
+    near_damping = formulation === :complex_k ? complex_k_shift : zero(FloatType)
+    near_options !== nothing && near_options.skip_above_band && backend != :cpu && error(
+        "near_correction_above_band \"skip\" needs the CPU backend.")
     near_static = near_options === nothing ? nothing : compiled_near_correction_static_plan(
-        mesh, symmetry_mode, near_options, request["frequencies_hz"], sound_speed;
-        damping=formulation === :complex_k ? complex_k_shift : 0,
+        mesh, symmetry_mode, near_options, request["frequencies_hz"], sound_speed; damping=near_damping,
     )
+    # Frequencies above a skip-mode plan's band need the singular pairs it replaces.
+    full_singular_cache = near_static !== nothing && near_options.skip_above_band ?
+        build_singular_correction_cache(mesh, singular_order) : nothing
     singular_cache = BeatEngineCore.near_correction_static_filter_singular_cache(
-        build_singular_correction_cache(mesh, singular_order), near_static,
+        full_singular_cache === nothing ? build_singular_correction_cache(mesh, singular_order) : full_singular_cache, near_static,
     )
     identity_p1_p1 = direct_cuda_assembly ? nothing : assemble_l2_identity_matrix(
         mesh, p1_space, dp0_space, base_rule, :p1, :p1; symmetry_mode=symmetry_mode,
@@ -1316,7 +1341,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     rocm_quadrature_caches = Dict{Int,Any}()
     identity_cache = Dict{Int,Any}(base_order => (identity_p1_p1, identity_p1_dp0))
     cpu_field_cache_by_order = Dict{Int,Any}(base_order => cpu_field_cache)
-    cpu_assembly_cache_by_order = Dict{Int,Any}()
+    cpu_assembly_cache_by_order = Dict{Tuple{Int,Bool},Any}()
     # Every backend reports large panels; only CPU and Metal integrate them.
     large_panel_mesh_rules = LargePanelRules(mesh, singular_order)
     large_panel_rules = backend in (:cpu, :metal) ? large_panel_mesh_rules : nothing
@@ -1430,7 +1455,12 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
             else
                 field_cache
             end
-            selected_cpu_cache = backend == :cpu ? get!(cpu_assembly_cache_by_order, selection.order) do
+            near_covered = near_static !== nothing && (full_singular_cache === nothing ||
+                near_correction_modulus(wavenumber, near_damping) <= near_static.moments.k_max ||
+                isempty(near_static.moments.selection.pairs))
+            frequency_near_static = near_covered ? near_static : nothing
+            frequency_singular_cache = near_covered || full_singular_cache === nothing ? singular_cache : full_singular_cache
+            selected_cpu_cache = backend == :cpu ? get!(cpu_assembly_cache_by_order, (selection.order, near_covered)) do
                 build_beat_cpu_assembly_cache(
                     mesh,
                     p1_space,
@@ -1438,7 +1468,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                     rule;
                     singular_order=singular_order,
                     symmetry_mode=symmetry_mode,
-                    near_static=near_static,
+                    near_static=frequency_near_static,
                 )
             end : nothing
             selected_device_cache = device_cache
@@ -1469,7 +1499,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 cpu_direct_system = assemble_burton_miller_neumann_system_cpu(
                     mesh, p1_space, dp0_space, neumann_columns, wavenumber, rule;
                     identity_p1_p1=selected_identity[1], identity_p1_dp0=selected_identity[2],
-                    singular_order=singular_order, singular_cache=singular_cache,
+                    singular_order=singular_order, singular_cache=frequency_singular_cache,
                     cpu_cache=selected_cpu_cache, symmetry_mode=symmetry_mode,
                     regular_kernel=cpu_regular_kernel, singular_kernel=cpu_singular_kernel,
                     large_panels=large_panels, far_pairs=cpu_far_pairs,
@@ -1530,7 +1560,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                     device_cache=selected_device_cache,
                     return_device=accelerator_backend,
                     accelerator_quadrature=accelerator_backend,
-                    singular_cache=singular_cache,
+                    singular_cache=frequency_singular_cache,
                     cpu_cache=selected_cpu_cache,
                     cpu_regular_kernel=cpu_regular_kernel,
                     device_singular_cache=device_singular_cache,
@@ -1714,8 +1744,10 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 ),
             )
             # Present only with the correction on, so results without it keep their bytes.
-            near_static === nothing ||
-                (diagnostics["near_correction"] = BeatEngineCore.near_correction_static_diagnostics(near_static))
+            if near_static !== nothing
+                diagnostics["near_correction"] = BeatEngineCore.near_correction_static_diagnostics(near_static)
+                full_singular_cache === nothing || (diagnostics["near_correction"]["applied"] = near_covered)
+            end
             if has_transducers
                 diagnostics["exterior_lumped_network"] = Dict(
                     "termination" => "shorted", "precision" => "float64",
@@ -3226,6 +3258,7 @@ function solve_request_impl(request; event_mode=false)
             "The static near correction is built once per request and needs the frequency-invariant cache. Set " *
             "cache_frequency_invariant to true, or turn the near correction off.",
         )
+        near_options.skip_above_band && error("near_correction_above_band \"skip\" requires an exterior system.")
         near_static = compiled_near_correction_static_plan(
             bem_mesh, symmetry_mode, near_options, request["frequencies_hz"], sound_speed,
         )
@@ -4474,6 +4507,7 @@ function run_worker()
             validate_worker_submission(submission)
             if get(submission, "operation", "solve") == "reclaim"
                 cleanup_started = time_ns()
+                SKIP_BAND_PLAN[] = nothing
                 reclaim_accelerator_memory!()
                 requests_since_cleanup = 0
                 println(JSON.json(Dict("type" => "completed", "worker_cleanup" => Dict(

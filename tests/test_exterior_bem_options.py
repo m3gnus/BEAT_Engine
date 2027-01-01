@@ -132,7 +132,8 @@ def ready():
 
 @pytest.mark.parametrize(
     ("name", "options"),
-    [*((name, {name: value}) for name, value in OPTIONS.items()), ("x_ground", {"symmetry": "x_ground"})],
+    [*((name, {name: value}) for name, value in OPTIONS.items()), ("x_ground", {"symmetry": "x_ground"}),
+     ("near_correction_above_band", {"near_correction_enabled": True, "near_correction_above_band": "skip"})],
 )
 def test_option_needs_an_advertising_worker(ready, name, options):
     request, _ = tube_request(**options)
@@ -168,6 +169,7 @@ def test_malformed_capability_is_rejected(ready, damage):
         ({"boundary_admittance": {"boundary:wall": [0.1]}}, "non-negative real part"),
         ({"boundary_admittance": {"boundary:none": 0.1}}, "unknown boundary"),
         ({"boundary_admittance": {"boundary:source": 0.1}}, "cannot also be"),
+        ({"near_correction_above_band": "ignore"}, "must be refuse or skip"),
         ({"complex_k_shift": 0.01}, "requires the complex_k"),
         ({"infinite_baffle_boundary_id": "boundary:mouth", "symmetry": "ground"}, "ground plane"),
         ({"infinite_baffle_boundary_id": "boundary:mouth", "symmetry": "x_ground"}, "ground plane"),

@@ -97,6 +97,23 @@ end
 
 near_correction_static_pair_count(plan::NearCorrectionStaticPlan) = length(plan.moments.selection.pairs)
 
+# Skip mode corrects k * reach up to this. Measured on a horn with a 5 mm wall, the standard
+# equation gains 1.3 dB at 140 Hz and 0.08 dB or less from k * reach = 3.8 on, while the
+# moments double in size and take half as long again up to the real band's 12.
+const NEAR_STATIC_SKIP_BAND = 4.0
+
+"""The largest |k| skip mode corrects on `mesh` (`NEAR_STATIC_SKIP_BAND` over the longest pair), Inf without pairs."""
+function near_correction_static_skip_k(mesh::BoundaryMesh, symmetry_mode; separation, singular_closeness, tier1_separation, tier1_closeness)
+    selection = near_correction_static_selection(mesh, normalized_symmetry_mode(symmetry_mode);
+        separation, singular_closeness, tier1_separation, tier1_closeness)
+    isempty(selection.pairs) && return Inf
+    reach = maximum(selection.pairs) do pair
+        test, trial, _, _, _ = _near_static_pair_faces(mesh, selection, pair)
+        maximum(norm(a - b) for a in test, b in trial)
+    end
+    return NEAR_STATIC_SKIP_BAND / reach
+end
+
 """The sorted trial faces excluded for `test_index` under transform `transform_index` (1 = identity)."""
 near_correction_static_excluded(::Nothing, transform_index::Int, test_index::Int) = _NEAR_STATIC_NONE
 near_correction_static_excluded(plan::NearCorrectionStaticPlan, transform_index::Int, test_index::Int) =
@@ -435,7 +452,10 @@ Keys: `near_correction_enabled` (default false), `near_correction_scheme`
 ("static", the only scheme the compiled driver implements),
 `near_correction_separation` (0.5) and `near_correction_singular_closeness`
 (0.3). The tier 1 split (0.1 and 0.15) is fixed and reported in diagnostics;
-a smaller band limit pulls it down with it.
+a smaller band limit pulls it down with it. `near_correction_above_band`
+("refuse") refuses a request the moments cannot cover; "skip" corrects only
+frequencies with k * reach up to `NEAR_STATIC_SKIP_BAND` and solves the others
+without the correction (exterior solves on the CPU).
 """
 function near_correction_static_options(options)
     enabled = get(options, "near_correction_enabled", false)
@@ -463,11 +483,15 @@ function near_correction_static_options(options)
     end
     separation = threshold("near_correction_separation", NEAR_STATIC_DEFAULT_SEPARATION)
     closeness = threshold("near_correction_singular_closeness", NEAR_STATIC_DEFAULT_SINGULAR_CLOSENESS)
+    above_band = get(options, "near_correction_above_band", "refuse")
+    above_band in ("refuse", "skip") || error("solver_options.near_correction_above_band must be \"refuse\" or \"skip\".")
+    skip_above_band = above_band == "skip"
     return (
         separation=separation,
         singular_closeness=closeness,
         tier1_separation=min(NEAR_STATIC_TIER1_SEPARATION, separation),
         tier1_closeness=min(NEAR_STATIC_TIER1_CLOSENESS, closeness),
+        skip_above_band=skip_above_band,
     )
 end
 

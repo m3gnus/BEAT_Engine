@@ -50,7 +50,8 @@
       "formulation",
       "boundary_admittance",
       "infinite_baffle_boundary_id",
-      "x_ground"
+      "x_ground",
+      "near_correction_above_band"
     ]
   },
   "coupled_exterior_source_profiles": [

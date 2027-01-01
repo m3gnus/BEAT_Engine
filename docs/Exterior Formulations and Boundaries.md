@@ -11,6 +11,7 @@ and `x_ground` work with everything except a baffle.
 | `complex_k_shift` | `0.005` | relative imaginary part of k; only with `complex_k` |
 | `boundary_admittance` | none | object of boundary ID to `rho c / Z`, a number or `[re, im]` |
 | `infinite_baffle_boundary_id` | none | the boundary that closes the horn's mouth |
+| `near_correction_above_band` | `refuse` | `skip` solves frequencies above the [static near correction](near-correction-static.md)'s range without it |
 
 A worker lists the options it supports per backend under
 `exterior_bem_options`. The client refuses a request that uses one the worker

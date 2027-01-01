@@ -132,6 +132,52 @@ end
     @test change(values, pressure(on["complex_k"])) < 1e-3
 end
 
+@testset "compiled static near correction: skip mode" begin
+    requested(frequencies, formulation="standard"; enabled=true, skip=true) = begin
+        request = near_request(; enabled)
+        request["solver_options"]["formulation"] = formulation
+        skip && (request["solver_options"]["near_correction_above_band"] = "skip")
+        request["frequencies_hz"] = frequencies
+        request
+    end
+    solve(args...; options...) = mktemp() do _, io
+        redirect_stdout(() -> solve_request(requested(args...; options...); event_mode=true), io)
+        flush(io); seekstart(io)
+        [line["result"] for line in JSON.parse.(eachline(io)) if haskey(line, "result")]
+    end
+    pressure(result) = decoded(result, "bem_boundary_pressure")
+    # 8 kHz is beyond the moments' band on this mesh: refused by default, see below.
+    SKIP_BAND_PLAN[] = nothing
+    low, high = solve([300.0, 8000.0])
+    kept = SKIP_BAND_PLAN[].plan
+    @test kept.moments.k_max * maximum(kept.moments.reach) ≈ 4
+    @test low["diagnostics"]["near_correction"]["applied"] && !high["diagnostics"]["near_correction"]["applied"]
+    strict = only(solve([300.0]; skip=false))
+    @test !haskey(strict["diagnostics"]["near_correction"], "applied")
+    @test norm(pressure(low) - pressure(strict)) < 1e-6 * norm(pressure(strict))
+    off_low, off_high = solve([300.0, 8000.0]; enabled=false, skip=false)
+    @test norm(pressure(low) - pressure(off_low)) > 1e-3 * norm(pressure(low))
+    @test pressure(high) == pressure(off_high)
+    # The next batch shares the plan, whatever its frequencies or formulation, and repeats its numbers.
+    @test pressure(only(solve([300.0]))) == pressure(low)
+    @test only(solve([500.0], "complex_k"))["diagnostics"]["near_correction"]["applied"]
+    @test SKIP_BAND_PLAN[].plan === kept
+    operators = requested([300.0, 8000.0], "burton_miller")
+    direct = solve([300.0, 8000.0], "burton_miller")
+    operators["solver_options"]["burton_miller_assembly"] = "operator_matrices"
+    path, io = mktemp()
+    redirect_stdout(() -> solve_request(operators; event_mode=true), io); flush(io); seekstart(io)
+    separate = [line["result"] for line in JSON.parse.(eachline(io)) if haskey(line, "result")]; close(io)
+    @test all(norm(pressure(a) - pressure(b)) < 1e-10 * norm(pressure(b)) for (a, b) in zip(direct, separate))
+    # Another mesh replaces it.
+    other = requested([300.0]); other["compiled_system"]["meshes"][1]["scale_to_m"] = 0.5
+    captured_result(other)
+    @test SKIP_BAND_PLAN[].plan !== kept
+    bad = requested([300.0]); bad["solver_options"]["near_correction_above_band"] = "ignore"
+    @test occursin("\"refuse\" or \"skip\"", message(() -> solve_request(bad)))
+    SKIP_BAND_PLAN[] = nothing
+end
+
 @testset "compiled static near correction: readiness" begin
     # A worker that has not loaded Metal advertises the scheme on CPU only, so negotiation refuses a
     # Metal request with the correction on instead of the solve failing (Metal: metal_compiled_*).

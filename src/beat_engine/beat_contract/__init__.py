@@ -158,6 +158,8 @@ def exterior_bem_options(options: dict) -> list[str]:
         names.append("infinite_baffle_boundary_id")
     if str(options.get("symmetry", "off")).strip().lower() == "x_ground":
         names.append("x_ground")
+    if options.get("near_correction_enabled") is True and options.get("near_correction_above_band", "refuse") != "refuse":
+        names.append("near_correction_above_band")
     return names
 
 
@@ -177,6 +179,8 @@ def _exterior_bem_options(request: dict) -> None:
             _fail(f"{path}.complex_k_shift", "complex_k_shift must be finite and positive")
         if str(options.get("formulation", "")).strip().lower() != "complex_k":
             _fail(f"{path}.complex_k_shift", "complex_k_shift requires the complex_k formulation")
+    if options.get("near_correction_above_band", "refuse") not in ("refuse", "skip"):
+        _fail(f"{path}.near_correction_above_band", "near_correction_above_band must be refuse or skip")
     names = exterior_bem_options(options)
     if not names:
         return
