@@ -499,9 +499,11 @@ Float32 digits if it is within 1.3 times the limit. If it still misses, the
 request fails with the frequency, the residuals and what to do. No frequency is
 left out of a result.
 
-With transducers the limit applies twice: to each part of the motion basis, and
-to the combined pressure of each excitation. The combined residual is computed
-before that pressure is rounded to Float32.
+With transducers the limit applies to each part of the motion basis. The
+residual of each excitation's combined pressure is reported as well, computed
+before that pressure is rounded to Float32. Drivers that nearly cancel each
+other raise it without anything being wrong, so the request fails only from
+1e-3, about 0.01 dB. `BLAB_METAL_RESIDUAL_LIMIT` does not change that.
 
 The residual proves that the stored system was solved. It does not measure
 errors made while assembling it, or in the fields and impedances computed from

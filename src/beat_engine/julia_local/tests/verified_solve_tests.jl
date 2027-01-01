@@ -59,15 +59,26 @@ using .BeatEngineCore
         @test residuals[3] == 0
         @test core.beat_verified_solve_diagnostics(report; combined_residuals=residuals)["combined_relative_residuals"] == residuals
         @test !haskey(core.beat_verified_solve_diagnostics(report), "combined_relative_residuals")
-        # Two drives that nearly cancel: each answer passes and their sum does not.
-        b[:, 2] .= b[:, 1] .* (1 + 1f-6)
-        b[7, 2] += 1f-5
-        _, cancelling = core.beat_solve_verified_system(A, b; frequency=77)
-        failure(w) = try core.beat_verified_combined_residuals(cancelling, w; frequency=77); nothing catch exception; exception end
-        missed = failure(ComplexF64[1; -1;;])
-        @test missed isa core.BeatVerifiedSolveError
-        @test occursin("77.0 Hz", sprint(showerror, missed)) && occursin("combined pressure", sprint(showerror, missed))
-        @test occursin("velocities contain NaN", sprint(showerror, failure(ComplexF64[NaN; 1;;])))
+        # Two drives that nearly cancel, with defects that do not: each answer passes at 1e-5.
+        difference = ComplexF64[1; -1;;]
+        function cancelling(gap)
+            rhs = repeat(wave(300, 1), 1, 2)
+            rhs[:, 2] .*= 1 - Float32(gap)
+            defect = zeros(ComplexF64, 300, 2)
+            defect[:, 1] .= 1e-6 .* rhs[:, 1]
+            return (; verification=(; limit=1e-5, returned_residuals=[1e-6, 0.0], defect, rhs))
+        end
+        failure(report, w) = try core.beat_verified_combined_residuals(report, w; frequency=77); nothing catch exception; exception end
+        # A tighter limit per drive does not change the combined one.
+        withenv(core.BEAT_VERIFIED_RESIDUAL_LIMIT_ENV => "1e-6") do
+            passed = only(core.beat_verified_combined_residuals(cancelling(0.01), difference))
+            @test passed ≈ 1e-4 rtol = 1e-2
+        end
+        missed = failure(cancelling(1e-4), difference)
+        @test missed isa core.BeatVerifiedSolveError && missed.limit == core.BEAT_VERIFIED_COMBINED_LIMIT == 1e-3
+        @test only(missed.relative_residuals) ≈ 1e-2 rtol = 1e-2
+        @test occursin("77.0 Hz", sprint(showerror, missed)) && occursin("nearly cancel", sprint(showerror, missed))
+        @test occursin("velocities contain NaN", sprint(showerror, failure(report, ComplexF64[NaN 0 0; 1 0 0])))
     end
 
     @testset "all drives zero" begin

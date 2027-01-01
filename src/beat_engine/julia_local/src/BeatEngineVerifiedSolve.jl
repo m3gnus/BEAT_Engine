@@ -14,6 +14,8 @@
 
 const BEAT_VERIFIED_RESIDUAL_LIMIT = 1e-5
 const BEAT_VERIFIED_RESIDUAL_LIMIT_ENV = "BLAB_METAL_RESIDUAL_LIMIT"
+# Drivers that nearly cancel raise the combined residual of a sound design; 1e-3 is about 0.01 dB.
+const BEAT_VERIFIED_COMBINED_LIMIT = 1e-3
 const BEAT_VERIFIED_CORRECTIONS = 2
 # The adjustment moves values by one Float32 step, so it can only close a small gap.
 const BEAT_VERIFIED_ROUNDING_REACH = 1.3
@@ -102,16 +104,17 @@ end
 """Relative residual of each combination of the solved drives, one per column of `weights`.
 
 `b - A x` is linear, so the stored defects give it without the matrix. It is the residual
-before the combined pressure is rounded to Float32. Throws when one misses the limit, which
-only drives that largely cancel each other can cause.
+before the combined pressure is rounded to Float32. It exceeds the drives' own residuals
+only where they largely cancel, and throws from `BEAT_VERIFIED_COMBINED_LIMIT`.
 """
 function beat_verified_combined_residuals(report, weights::AbstractMatrix; frequency::Real=NaN)
-    (; defect, rhs, limit) = report.verification
+    (; defect, rhs) = report.verification
+    limit = BEAT_VERIFIED_COMBINED_LIMIT
     fail(what, residuals=Float64[]) = throw(BeatVerifiedSolveError(Float64(frequency), what, residuals, limit))
     all(isfinite, weights) || fail("the driver network's velocities contain NaN or infinite values.")
     residuals = _verified_relative(defect * weights, ComplexF64.(rhs) * weights)
     all(residual -> residual < limit, residuals) ||
-        fail("the drivers' separate answers meet the limit, but their combined pressure does not.", residuals)
+        fail("the drivers nearly cancel each other, and the residual of their combined pressure is too large.", residuals)
     return residuals
 end
 
