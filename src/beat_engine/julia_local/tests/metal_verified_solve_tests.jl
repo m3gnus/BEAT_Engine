@@ -32,16 +32,20 @@ function solve(request)
     return results
 end
 
+"""Every output quantity of a result, by id."""
 function values(result)
-    out = ComplexF64[]
-    for quantity in result["quantities"]
+    return Dict(map(result["quantities"]) do quantity
         v = quantity["values"]
         type = Dict("complex64" => ComplexF32, "complex128" => ComplexF64)[v["dtype"]]
-        append!(out, ComplexF64.(reinterpret(type, base64decode(v["content_base64"]))))
-    end
-    return out
+        quantity["id"] => ComplexF64.(reinterpret(type, base64decode(v["content_base64"])))
+    end)
 end
-relative(a, b) = norm(a - b) / norm(b)
+
+"""The largest relative difference of any one quantity, so that no quantity hides behind a larger one."""
+function relative(a, b)
+    keys(a) == keys(b) && !isempty(a) || error("The results have different outputs.")
+    return maximum(norm(a[id] - b[id]) / norm(b[id]) for id in keys(b))
+end
 
 const FREQUENCIES = [400.0, 900.0, 2000.0, 1300.0]
 
@@ -64,14 +68,17 @@ mktempdir() do directory
         pipelined = withenv(() -> solve(plate_request(directory)), "BLAB_METAL_PIPELINE" => "1")
         @test [r["freq_hz"] for r in sequential] == FREQUENCIES
         @test [r["freq_hz"] for r in pipelined] == FREQUENCIES
+        @test all(r -> r["diagnostics"]["metal_pipeline"] === false, sequential)
+        @test all(r -> r["diagnostics"]["metal_pipeline"] === true, pipelined)
         for (a, b, s, r) in zip(sequential, pipelined, stock, reference)
-            @test all(isfinite, values(a))
+            @test all(quantity -> all(isfinite, quantity), Base.values(values(a)))
             @test values(a) == values(b)
             @test relative(values(a), values(s)) < 1e-5
             @test relative(values(a), values(r)) < 1e-3
             checked = a["diagnostics"]["metal_verified_solve"]
             @test checked["limit"] == 1e-5
-            @test all(<(1e-5), checked["returned_relative_residuals"])
+            @test length(checked["returned_relative_residuals"]) == 1
+            @test !haskey(checked, "combined_relative_residuals")
             @test a["diagnostics"]["dense_solve_method"] == "lu"
             @test !haskey(s["diagnostics"], "metal_verified_solve")
         end
@@ -129,6 +136,27 @@ mktempdir() do directory
         @test length(solve(plate_request(directory))) == length(FREQUENCIES)
     end
 
+    @testset "an output that is not finite ends the request" begin
+        request = plate_request(directory; verified=false)
+        push!(request["outputs"], Dict("id" => "far", "quantity" => "exterior_pressure", "target_ids" => [],
+            "options" => Dict("points_m" => [[0.0, 0.0, 1e30]])))
+        # The squared distance overflows Float32. Without the option the value is returned as it is.
+        @test !all(isfinite, values(first(solve(request)))["far"])
+        request["solver_options"]["metal_verified_solve"] = true
+        results, failure = run_request(request)
+        @test isempty(results)
+        text = sprint(showerror, failure)
+        @test failure isa Bundle.BeatEngineCore.BeatVerifiedSolveError
+        @test occursin("400.0 Hz", text) && occursin("exterior_pressure (output \"far\")", text)
+        for quantity in ("exterior_pressure", "bem_boundary_pressure", "bem_boundary_neumann", "radiation_impedance",
+                         "radiation_impedance_matrix", "diaphragm_velocity", "voice_coil_current"), bad in (NaN, Inf)
+            output = Dict("id" => "out", "quantity" => quantity)
+            broken = ComplexF32[1 bad; 0 1]
+            @test_throws "$quantity (output \"out\") contains NaN" Bundle.checked_quantity_wire(5.0, output, broken, "u", ["a", "b"])
+            @test Bundle.checked_quantity_wire(nothing, output, broken, "u", ["a", "b"])["quantity"] == quantity
+        end
+    end
+
     @testset "refused combinations" begin
         for (options, message) in (
             ((; bem_backend="cpu"), "metal_verified_solve needs"),
@@ -153,7 +181,9 @@ mktempdir() do directory
             request["solver_options"]["metal_verified_solve"] = true
             for (a, s) in zip(solve(request), stock)
                 @test relative(values(a), values(s)) < 1e-5
-                @test all(<(1e-5), a["diagnostics"]["metal_verified_solve"]["returned_relative_residuals"])
+                # One driver: scaling its column by its velocity leaves the relative residual as it was.
+                checked = a["diagnostics"]["metal_verified_solve"]
+                @test checked["combined_relative_residuals"] ≈ checked["returned_relative_residuals"] rtol = 1e-9
             end
         end
     end

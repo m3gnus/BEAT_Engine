@@ -91,11 +91,28 @@ function beat_verified_residual(A::StridedMatrix{ComplexF32}, b::StridedMatrix{C
     Threads.@threads for block in 1:cld(n, _VERIFIED_BLOCK_ROWS)
         _verified_subtract_rows!(defect, A, x, (block - 1) * _VERIFIED_BLOCK_ROWS)
     end
-    residuals = map(1:drives) do drive
-        size_of_defect, scale = norm(view(defect, :, drive)), norm(ComplexF64.(view(b, :, drive)))
-        iszero(scale) ? (iszero(size_of_defect) ? 0.0 : Inf) : size_of_defect / scale
-    end
-    return defect, residuals
+    return defect, _verified_relative(defect, b)
+end
+
+_verified_relative(defect, b) = map(axes(b, 2)) do drive
+    size_of_defect, scale = norm(view(defect, :, drive)), norm(ComplexF64.(view(b, :, drive)))
+    iszero(scale) ? (iszero(size_of_defect) ? 0.0 : Inf) : size_of_defect / scale
+end
+
+"""Relative residual of each combination of the solved drives, one per column of `weights`.
+
+`b - A x` is linear, so the stored defects give it without the matrix. It is the residual
+before the combined pressure is rounded to Float32. Throws when one misses the limit, which
+only drives that largely cancel each other can cause.
+"""
+function beat_verified_combined_residuals(report, weights::AbstractMatrix; frequency::Real=NaN)
+    (; defect, rhs, limit) = report.verification
+    fail(what, residuals=Float64[]) = throw(BeatVerifiedSolveError(Float64(frequency), what, residuals, limit))
+    all(isfinite, weights) || fail("the driver network's velocities contain NaN or infinite values.")
+    residuals = _verified_relative(defect * weights, ComplexF64.(rhs) * weights)
+    all(residual -> residual < limit, residuals) ||
+        fail("the drivers' separate answers meet the limit, but their combined pressure does not.", residuals)
+    return residuals
 end
 
 # --- Rounding adjustment ----------------------------------------------------
@@ -278,18 +295,20 @@ function beat_solve_verified_system(matrix::StridedMatrix{ComplexF32}, rhs::Stri
         tolerance=_beat_gmres_tolerance(Float32),
         seconds=(time_ns() - started) / 1e9,
         verification=(; limit=Float64(limit), initial_residuals=initial, returned_residuals=residuals,
-            corrections, rounding_stages),
+            corrections, rounding_stages, defect, rhs=copy(rhs)),
     )
 end
 
 """The verified solve's own diagnostics, under one key so that an ordinary result never changes."""
-function beat_verified_solve_diagnostics(report)
+function beat_verified_solve_diagnostics(report; combined_residuals=nothing)
     checked = report.verification
-    return Dict{String,Any}(
+    diagnostics = Dict{String,Any}(
         "limit" => checked.limit,
         "lu_relative_residuals" => checked.initial_residuals,
         "returned_relative_residuals" => checked.returned_residuals,
         "corrections" => checked.corrections,
         "rounding_stages" => checked.rounding_stages,
     )
+    combined_residuals === nothing || (diagnostics["combined_relative_residuals"] = combined_residuals)
+    return diagnostics
 end

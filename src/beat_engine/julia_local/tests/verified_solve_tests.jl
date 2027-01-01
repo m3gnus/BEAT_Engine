@@ -47,6 +47,29 @@ using .BeatEngineCore
         @test core.beat_verified_solve_diagnostics(report)["limit"] == 1e-5
     end
 
+    @testset "residual of combined drives" begin
+        A, b = nearly_singular(300, 0.3), wave(300, 2)
+        x, report = core.beat_solve_verified_system(A, b; frequency=1)
+        weights = ComplexF64[1 0.5-2im 0; 0 1im 0]
+        residuals = core.beat_verified_combined_residuals(report, weights)
+        combined = [norm(ComplexF64.(b) * w - ComplexF64.(A) * (ComplexF64.(x) * w)) / norm(ComplexF64.(b) * w)
+                    for w in eachcol(weights[:, 1:2])]
+        @test residuals[1:2] ≈ combined rtol = 1e-6
+        @test residuals[1] ≈ report.verification.returned_residuals[1] rtol = 1e-12
+        @test residuals[3] == 0
+        @test core.beat_verified_solve_diagnostics(report; combined_residuals=residuals)["combined_relative_residuals"] == residuals
+        @test !haskey(core.beat_verified_solve_diagnostics(report), "combined_relative_residuals")
+        # Two drives that nearly cancel: each answer passes and their sum does not.
+        b[:, 2] .= b[:, 1] .* (1 + 1f-6)
+        b[7, 2] += 1f-5
+        _, cancelling = core.beat_solve_verified_system(A, b; frequency=77)
+        failure(w) = try core.beat_verified_combined_residuals(cancelling, w; frequency=77); nothing catch exception; exception end
+        missed = failure(ComplexF64[1; -1;;])
+        @test missed isa core.BeatVerifiedSolveError
+        @test occursin("77.0 Hz", sprint(showerror, missed)) && occursin("combined pressure", sprint(showerror, missed))
+        @test occursin("velocities contain NaN", sprint(showerror, failure(ComplexF64[NaN; 1;;])))
+    end
+
     @testset "all drives zero" begin
         x, report = core.beat_solve_verified_system(nearly_singular(20, 0.3), zeros(ComplexF32, 20, 2); frequency=1)
         @test all(iszero, x) && report.verification.returned_residuals == [0, 0]

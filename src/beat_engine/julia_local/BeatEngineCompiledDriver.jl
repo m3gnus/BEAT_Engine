@@ -1029,6 +1029,18 @@ function metal_verified_solve_option(options)
     return verified
 end
 
+# `quantity_wire` for a verified solve at `frequency_hz`, and unchecked when that is nothing. The
+# residual covers the boundary pressure; what is computed from it can still overflow.
+checked_quantity_wire(::Nothing, arguments...; keywords...) = quantity_wire(arguments...; keywords...)
+function checked_quantity_wire(frequency_hz::Real, output, values, arguments...; keywords...)
+    all(isfinite, values) && return quantity_wire(output, values, arguments...; keywords...)
+    quantity = String(output["quantity"])
+    throw(BeatEngineCore.BeatVerifiedSolveError(Float64(frequency_hz),
+        "$quantity (output $(repr(String(output["id"])))) contains NaN or infinite values." *
+        (quantity == "exterior_pressure" ? " Check that no observation point lies on the surface or extremely far away." : ""),
+        Float64[], NaN))
+end
+
 # The requested BEM formulation and the shift of k that only complex_k uses.
 function requested_bem_formulation(options)
     formulation = BeatEngineCore.beat_cpu_formulation(get(options, "formulation", "burton_miller"))
@@ -1630,6 +1642,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
             end
             basis_pressures = pressures
             network_solution = nothing
+            combined_residuals = nothing
             if has_transducers
                 network_started = time_ns()
                 p = hcat(basis_pressures...)
@@ -1641,12 +1654,15 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                     Float64(unbounded_region["sound_speed_m_per_s"]),
                     reference_voltage,
                 )
+                metal_verified && (combined_residuals = BeatEngineCore.beat_verified_combined_residuals(
+                    dense_solve_report, network_solution.velocity; frequency=frequency_hz))
                 pressures = collect(eachcol(p * network_solution.velocity))
                 neumann_values = collect(eachcol(q * network_solution.velocity))
                 solve_s += (time_ns() - network_started) / 1.0e9
             end
             quantities = Dict{String,Any}[]
             field_s = 0.0
+            verified_hz = metal_verified ? frequency_hz : nothing
             fields_by_excitation = [Dict{String,Any}() for _ in pressures]
             for output in outputs
                 quantity = String(output["quantity"])
@@ -1662,7 +1678,8 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                     end
                     push!(
                         quantities,
-                        quantity_wire(
+                        checked_quantity_wire(
+                            verified_hz,
                             output,
                             rows(values, FloatType),
                             "Pa",
@@ -1673,7 +1690,8 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 elseif quantity == "bem_boundary_pressure"
                     push!(
                         quantities,
-                        quantity_wire(
+                        checked_quantity_wire(
+                            verified_hz,
                             output,
                             rows(pressures, FloatType),
                             "Pa",
@@ -1683,7 +1701,8 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 elseif quantity == "bem_boundary_neumann"
                     push!(
                         quantities,
-                        quantity_wire(
+                        checked_quantity_wire(
+                            verified_hz,
                             output,
                             rows(neumann_values, FloatType),
                             "Pa/m",
@@ -1695,12 +1714,12 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                         mesh, basis_pressures, excitations, components, output["target_ids"], symmetry_mode;
                         force_matrix=has_transducers ? lumped.force : nothing,
                     )
-                    push!(quantities, quantity_wire(output, matrix, "N*s/m",
+                    push!(quantities, checked_quantity_wire(verified_hz, output, matrix, "N*s/m",
                         ["receiver_component", "source_component"]; metadata=metadata))
                 elseif quantity in ("diaphragm_velocity", "voice_coil_current") && has_transducers
                     values = quantity == "diaphragm_velocity" ?
                         network_solution.velocity[1:length(lumped.transducers), :] : network_solution.current
-                    push!(quantities, quantity_wire(output, Matrix(transpose(values)),
+                    push!(quantities, checked_quantity_wire(verified_hz, output, Matrix(transpose(values)),
                         quantity == "diaphragm_velocity" ? "m/s" : "A", ["excitation", "transducer"];
                         metadata=exterior_transducer_metadata(lumped.transducers)))
                 elseif quantity == "radiation_impedance"
@@ -1728,7 +1747,8 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                     end
                     push!(
                         quantities,
-                        quantity_wire(
+                        checked_quantity_wire(
+                            verified_hz,
                             output,
                             impedance_by_component,
                             "N*s/m",
@@ -1788,7 +1808,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 full_singular_cache === nothing || (diagnostics["near_correction"]["applied"] = near_covered)
             end
             metal_verified &&
-                (diagnostics["metal_verified_solve"] = BeatEngineCore.beat_verified_solve_diagnostics(dense_solve_report))
+                (diagnostics["metal_verified_solve"] = BeatEngineCore.beat_verified_solve_diagnostics(dense_solve_report; combined_residuals))
             if has_transducers
                 diagnostics["exterior_lumped_network"] = Dict(
                     "termination" => "shorted", "precision" => "float64",
