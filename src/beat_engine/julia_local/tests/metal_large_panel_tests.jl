@@ -8,7 +8,8 @@ include(joinpath(@__DIR__, "large_panel_test_helpers.jl"))
 @testset "Metal large-panel corrections match the CPU's" begin
     T = Float32
     for symmetry in (:off, :x, :xy), storage in ("shared", "private")
-        withenv("BLAB_METAL_OPERATOR_STORAGE" => storage) do
+        # At a limit of 6 the correction is large enough to tell a dropped one apart.
+        withenv("BLAB_METAL_OPERATOR_STORAGE" => storage, "BLAB_BEAT_LARGE_PANEL_KH" => "6") do
             mesh = _large_panel_sphere(T; symmetry=symmetry)
             p1, dp0 = build_p1_space(mesh), build_dp0_space(mesh)
             rule = triangle_rule(T, 4)

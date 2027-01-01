@@ -121,7 +121,7 @@ Float32, normalised RMS over 0 to 60 degrees, horizontal / vertical / diagonal:
 | Duffy order 8 against order 12 | 0.01 / 0.01 / 0.01 |
 | Limit 4 against limit 6 | 0.18 / 0.17 / 0.19 |
 
-Those rows compare against the limit of 6 used at first, not against a reference.
+The last row compares two limits, not a limit against a reference.
 Against a reference with rules one order higher (at least 5), 16 points on the other
 panels and Duffy order 6, a limit of 4 removes most of the remaining error. CPU,
 Float32, far pairs on, quarter models, polar points in two planes. The error is the
