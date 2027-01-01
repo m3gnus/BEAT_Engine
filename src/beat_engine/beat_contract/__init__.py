@@ -212,6 +212,8 @@ def _component_support(system: dict) -> None:
 EXTERIOR_FORMULATIONS = ("burton_miller", "standard", "complex_k")
 # The `exterior_bem_options` a coupled FEM-BEM system can also use.
 COUPLED_BEM_OPTIONS = ("formulation",)
+# The ones a system with incident plane waves can also use.
+SCATTERING_BEM_OPTIONS = ("near_correction_above_band",)
 
 
 def exterior_bem_options(options: dict) -> list[str]:
@@ -275,7 +277,9 @@ def _exterior_bem_options(request: dict) -> None:
             if name not in allowed:
                 _fail(f"{path}.{name}", f"{name} requires an exterior system")
     if any(component["kind"] == "incident_plane_wave" for component in system["components"]):
-        _fail(f"{path}.{names[0]}", f"{names[0]} requires driven sources, not incident plane waves")
+        for name in names:
+            if name not in SCATTERING_BEM_OPTIONS:
+                _fail(f"{path}.{name}", f"{name} requires driven sources, not incident plane waves")
     boundaries = {boundary["id"]: boundary for boundary in system["boundaries"]}
     sources = {boundary_id for component in system["components"] for boundary_id in component["boundary_ids"]}
     admittance = options.get("boundary_admittance") or {}

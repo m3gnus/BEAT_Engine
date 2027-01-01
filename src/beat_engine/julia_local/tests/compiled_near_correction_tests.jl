@@ -132,6 +132,41 @@ end
     @test change(values, pressure(on["complex_k"])) < 1e-3
 end
 
+@testset "compiled static near correction: scattering" begin
+    function scattered(frequencies, symmetry; file=SLAB_MSH, options...)
+        request = JSON.parsefile(joinpath(@__DIR__, "..", "..", "beat_contract", "example-scattering-request.json"))
+        mesh = request["compiled_system"]["meshes"][1]
+        merge!(mesh, Dict("file" => file, "scale_to_m" => 1.0, "translation_m" => [0.0, 0.3, 0.0]))
+        request["compiled_system"]["boundaries"][1]["group"]["tag"] = 1
+        request["frequencies_hz"] = frequencies
+        merge!(request["solver_options"], Dict("quadrature_order" => 2, "singular_order" => 4,
+            "precision" => "float64", "symmetry" => symmetry), Dict(String(k) => v for (k, v) in options))
+        mktemp() do _, io
+            redirect_stdout(() -> solve_request(request; event_mode=true), io)
+            flush(io); seekstart(io)
+            map(line["result"] for line in JSON.parse.(eachline(io)) if haskey(line, "result")) do result
+                item = first(q for q in result["quantities"] if q["quantity"] == "exterior_scattered_pressure")
+                precision = item["values"]["dtype"] == "complex64" ? ComplexF32 : ComplexF64
+                result["diagnostics"], collect(reinterpret(precision, base64decode(item["values"]["content_base64"])))
+            end
+        end
+    end
+    change(a, b) = norm(a - b) / norm(b)
+    # Panels near the slab's thickness, which the ordinary rules resolve. On the coarse
+    # slab even order 12 does not: it stays as wrong as order 2.
+    refined = slab_msh_file(slab_mesh(n=12))
+    for symmetry in ("off", "ground")
+        frequencies = [300.0, 8000.0]
+        (low, low_values), (high, high_values) = scattered(frequencies, symmetry; near_correction_enabled=true, near_correction_above_band="skip")
+        @test low["near_correction"]["applied"] && !high["near_correction"]["applied"]
+        (_, off_low), (_, off_high) = scattered(frequencies, symmetry)
+        _, strict = only(scattered([300.0], symmetry; near_correction_enabled=true))
+        _, fine = only(scattered([300.0], symmetry; file=refined, quadrature_order=10, singular_order=8))
+        @test change(low_values, strict) < 1e-6 && high_values == off_high
+        @test change(low_values, fine) < 0.1 && change(off_low, fine) > 0.5
+    end
+end
+
 @testset "compiled static near correction: skip mode" begin
     requested(frequencies, formulation="standard"; enabled=true, skip=true, options...) = begin
         request = near_request(; enabled)

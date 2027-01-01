@@ -89,3 +89,12 @@ def test_scattering_refuses_options_for_driven_sources(options):
     payload["solver_options"].update(options)
     with pytest.raises(ValueError, match="not incident plane waves"):
         validate_solve_request(payload)
+
+
+def test_scattering_can_skip_the_near_correction_above_its_band():
+    payload = request()
+    payload["solver_options"].update(near_correction_enabled=True, near_correction_above_band="skip")
+    validate_solve_request(payload)
+    payload["solver_options"]["formulation"] = "standard"
+    with pytest.raises(ValueError, match="formulation requires driven sources"):
+        validate_solve_request(payload)

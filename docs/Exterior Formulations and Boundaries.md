@@ -5,8 +5,8 @@ These options apply to exterior compiled systems on the CPU backend with
 combination is refused, except that `x_ground` and `near_correction_above_band` also accept
 `operator_matrices` and that coupled FEM-BEM systems accept [the formulation](#coupled-systems). They work with `off`, `x` and `xy` symmetry; `ground`
 and `x_ground` work with everything except a baffle.
-Requests with `incident_plane_wave` components refuse all of these
-options; their absorbing surfaces come from `wall_impedance`, see
+Requests with `incident_plane_wave` components refuse these
+options except `near_correction_above_band`; their absorbing surfaces come from `wall_impedance`, see
 [exterior scattering](ExteriorScattering.md).
 
 | solver option | default | meaning |
