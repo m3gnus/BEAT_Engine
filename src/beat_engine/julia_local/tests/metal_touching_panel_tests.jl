@@ -85,7 +85,8 @@ highest(s) = Float32(28 / maximum(LargePanelRules(s.mesh).max_edges))
             push!(kinds, pair.kind)
         end
         @info "touching pairs against Float64" mode k transform.label sort!(collect(kinds)) worst worst_cpu
-        @test worst < worst_cpu && worst < 5e-5
+        # An image pass may have no large panel among its pairs.
+        @test isempty(kinds) ? transform.label === :xy : worst < worst_cpu && worst < 5e-5
         transform.label === :identity && @test kinds == Set((1, 2, 3))
         k == highest(s) && transform.label === :identity && @test maximum(plan.singular_orders) == 16
         mode in (:x, :xy) && transform.label in (:x, :y) && @test kinds ⊇ Set((2, 3))
@@ -142,7 +143,7 @@ end
 @testset "launches are split by points and lose no pair" begin
     s = setup(:off, Float32)
     plan = plan_of(s, highest(s))
-    pairs = repeat([C.MetalTouchingPair(i, i, 1, 0) for i in eachindex(s.mesh.faces)], 20)
+    pairs = repeat([C.MetalTouchingPair(i, i, 1, 0) for i in eachindex(s.mesh.faces)], 400)
     launches = C._metal_duffy_launches(plan, pairs)
     large(pair) = plan.panel_orders[pair.test] != 0
     @test sort!([Int(p[1]) for (_, _, list) in launches for p in list]) == [i - 1 for (i, pair) in enumerate(pairs) if large(pair)]
