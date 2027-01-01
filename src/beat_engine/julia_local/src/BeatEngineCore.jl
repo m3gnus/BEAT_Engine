@@ -1270,8 +1270,11 @@ function assemble_regular_galerkin_operators(
     symmetry_mode::Symbol=:off,
     # Read by the CPU branch only; no accelerator backend sees it.
     cpu_regular_kernel::Symbol=:scalar,
+    # The static near correction (`build_near_correction_static_plan`); CPU and Metal only.
+    near_static=nothing,
     large_panels=nothing,
 ) where {T<:AbstractFloat}
+    near_static !== nothing && backend in (:cuda, :rocm) && error(near_correction_static_backend_refusal(backend))
     if backend == :cpu
         return assemble_regular_galerkin_operators_cpu(
             mesh,
@@ -1290,6 +1293,7 @@ function assemble_regular_galerkin_operators(
             image_near_correction_cache=image_near_correction_cache,
             symmetry_mode=symmetry_mode,
             regular_kernel=cpu_regular_kernel,
+            near_static=near_static,
             large_panels=large_panels,
         )
     end
@@ -1381,6 +1385,7 @@ function assemble_regular_galerkin_operators(
             image_near_correction_cache=image_near_correction_cache,
             assembly_mode=metal_assembly_mode,
             symmetry_mode=symmetry_mode,
+            near_static=near_static,
             large_panels=large_panels,
         )
     end
@@ -1846,6 +1851,9 @@ function build_field_evaluation_cache(mesh::BoundaryMesh{T}, rule::TriangleRule{
     )
 end
 
+include(joinpath(@__DIR__, "BeatEngineNearSelection.jl"))
+include(joinpath(@__DIR__, "BeatEngineNearStatic.jl"))
+include(joinpath(@__DIR__, "BeatEngineNearRoutes.jl"))
 include(joinpath(@__DIR__, "BeatEngineFieldGradient.jl"))
 include(joinpath(@__DIR__, "BeatEngineDenseSolve.jl"))
 include(joinpath(@__DIR__, "BeatEngineSweepOverlap.jl"))

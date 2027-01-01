@@ -165,6 +165,8 @@ function _metal_regular_pair_blocks_kernel!(
     trial_curl_sign_x,
     trial_curl_sign_y,
     trial_curl_sign_z,
+    near_bits,
+    near_row_words::Int32,
 ) where {R}
     position = thread_position_in_grid_2d()
     test_position = Int32(position.x)
@@ -181,7 +183,7 @@ function _metal_regular_pair_blocks_kernel!(
         pair_offsets,
         singular_trial_indices,
         skip_mode,
-    )
+    ) || _metal_pair_is_near_static(near_bits, near_row_words, test_index, trial_index)
         component = Int32(0)
         while component < Int32(_METAL_GATHER_COMPONENTS)
             @inbounds blocks[base + component * pair_stride] = zero(eltype(blocks))
@@ -346,9 +348,11 @@ function _launch_metal_gather_pair_kernels!(
     trial_curl_sign_x,
     trial_curl_sign_y,
     trial_curl_sign_z,
+    transform_number::Int=1,
 )
     element_count = length(cache.element_indices)
     element_count == 0 && return nothing
+    near_bits, near_row_words = _metal_near_static_bitmap(cache, transform_number)
     rule_count = cache.rule_count
     rule_count in (1, 3, 6) || error("Metal gather assembly expects a 1-, 3-, or 6-point triangle rule; got $(rule_count).")
     tables = _metal_gather_tables(cache)
@@ -390,6 +394,8 @@ function _launch_metal_gather_pair_kernels!(
             trial_curl_sign_x,
             trial_curl_sign_y,
             trial_curl_sign_z,
+            near_bits,
+            near_row_words,
         )
         stamp = _metal_gather_stage!("pairs", timed, stamp)
         _metal_launch(
@@ -460,6 +466,8 @@ function _launch_metal_symmetry_regular_gather_kernels!(
     k;
     skip_image_singular::Bool,
 )
+    transform_number = findfirst(==(transform), cache.image_transforms)
+    transform_number === nothing && error("Metal gather assembly: transform $(transform.label) is not one of the cache's images.")
     sx = typeof(k)(transform.signs[1])
     sy = typeof(k)(transform.signs[2])
     sz = typeof(k)(transform.signs[3])
@@ -475,5 +483,6 @@ function _launch_metal_symmetry_regular_gather_kernels!(
         skip_image_singular ? Int32(1) : Int32(2),
         sx, sy, sz,
         csx, csy, csz,
+        transform_number + 1,
     )
 end

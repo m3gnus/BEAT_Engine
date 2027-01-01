@@ -14,9 +14,9 @@ function metal_host_signatures()
         private(Int32, 1),private(Int32, 1),private(ComplexF32, 1)}
     identity = core.MetalFusedIdentityCache{sparse_scatter,SparseMatrixCSC{ComplexF32,Int}}
     system = NamedTuple{
-        (:matrix, :rhs, :regular_pairs, :singular_pairs, :image_singular_pairs,
+        (:matrix, :rhs, :regular_pairs, :singular_pairs, :image_singular_pairs, :near_static_pairs,
          :drive_count, :on_gpu, :gpu_backend, :assembly_mode),
-        Tuple{shared(ComplexF32, 2),shared(ComplexF32, 2),Int,Int,Int,Int,Bool,Symbol,Symbol},
+        Tuple{shared(ComplexF32, 2),shared(ComplexF32, 2),Int,Int,Int,Int,Int,Bool,Symbol,Symbol},
     }
     signatures = Tuple{Any,Tuple}[]
     function add(f, args; kwargs...)
@@ -32,7 +32,7 @@ function metal_host_signatures()
     # vectors, native cache (host_cache == nothing), and shared dense systems.
     geometry = (mesh, core.P1Space, core.DP0Space, rule)
     add(core.build_metal_regular_assembly_cache, geometry;
-        singular_order=Int, symmetry_mode=Symbol)
+        singular_order=Int, symmetry_mode=Symbol, near_static=Nothing)
     add(core.build_metal_singular_correction_cache, (core.SingularCorrectionCache{Float32},))
     add(core.build_metal_field_evaluation_cache, (core.FieldEvaluationCache{Float32},))
     add(core.build_metal_fused_identity_cache, (Matrix{Float32}, Matrix{Float32}, Type{Float32}))

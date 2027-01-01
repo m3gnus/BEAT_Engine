@@ -81,6 +81,18 @@ def validate_worker_ready(info: dict) -> None:
                 isinstance(values, list) and all(isinstance(value, str) and bool(value.strip()) for value in values),
                 f"invalid {name} capabilities; expected a list of non-empty strings.",
             )
+    if "near_correction_schemes" in info:
+        schemes = info["near_correction_schemes"]
+        _require(
+            isinstance(schemes, dict)
+            and all(
+                isinstance(backend, str)
+                and isinstance(names, list)
+                and all(isinstance(name, str) and bool(name.strip()) for name in names)
+                for backend, names in schemes.items()
+            ),
+            "invalid near_correction_schemes capabilities; expected backend names mapped to lists of scheme names.",
+        )
     if "optional_output_quantities" in info:
         quantities = info["optional_output_quantities"]
         _require(
@@ -183,6 +195,19 @@ def negotiate_submission(info: dict, request: dict, operation: str) -> dict:
         supported = info.get("exterior_bem_options", {}).get(backend, [])
         for name in exterior_bem_options(options):
             _require(name in supported, f"solver option {name!r} is unavailable on {backend}; update BEAT Engine.")
+        if options.get("near_correction_enabled") is True:
+            scheme = str(options.get("near_correction_scheme", "static")).lower()
+            bem_backend = str(options.get("bem_backend", "cpu")).lower()
+            # The worker's own wording (BeatEngineCompiledDriver.jl, solve_interior_request).
+            _require(
+                kind != "interior_fem",
+                "The near correction applies to BEM surfaces, and an interior FEM solve has none. Turn it off.",
+            )
+            _require(
+                scheme in info.get("near_correction_schemes", {}).get(bem_backend, []),
+                f"near-correction scheme {scheme!r} is unavailable on {bem_backend!r}; choose a backend that "
+                "advertises it, turn the near correction off, or update BEAT Engine.",
+            )
         if "cancel_path" in request:
             _require(info.get("cancellation") == "marker_file", "marker-file cancellation is unavailable.")
         default_precision = "float32" if kind == "exterior_bem" else "float64"

@@ -52,6 +52,7 @@ def _matches(value: Any, kind: str) -> bool:
         "array": isinstance(value, list),
         "string": isinstance(value, str),
         "null": value is None,
+        "boolean": isinstance(value, bool),
         "number": number,
         "integer": number and (isinstance(value, int) or value.is_integer()),
     }[kind]
@@ -92,6 +93,8 @@ def _validate(value: Any, schema: dict, path: str) -> None:
             _fail(path, f"must be >= {schema['minimum']}")
         if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
             _fail(path, f"must be > {schema['exclusiveMinimum']}")
+        if "maximum" in schema and value > schema["maximum"]:
+            _fail(path, f"must be <= {schema['maximum']}")
 
 
 def _unique(values: list, path: str) -> None:

@@ -93,7 +93,7 @@ function workload_request(mesh, symmetry)
                 "options" => Dict("points_m" => points)),
             Dict("id" => "z", "quantity" => "radiation_impedance", "target_ids" => [], "options" => Dict()),
         ],
-        "solver_options" => Dict("precision" => "float32", "bem_backend" => "cpu",
+        "solver_options" => Dict{String,Any}("precision" => "float32", "bem_backend" => "cpu",
             "symmetry" => symmetry),
     )
 end
@@ -142,6 +142,7 @@ function precompile_workload()
         rm(directory; force=true, recursive=true)
     end
     precompile_exterior_transducer_workload()
+    precompile_near_correction_workload()
     # CPU BEM assembly avoids a GPU launch during image generation. Resolve
     # the Metal condensed defaults explicitly, including sequential MUMPS.
     precompile_coupled_workload(; tiny=false, mumps=true)
@@ -151,6 +152,8 @@ function precompile_workload()
     # Interface-radiated pressure (Boundary Lab coupled projects) retains the
     # radiation replay; the Metal-typed variant is in MetalCoupledPrecompile.jl.
     precompile_coupled_workload(; tiny=true, mumps=false, defaults=:cpu, radiation=true)
+    # The static near correction's coupled plan and checks.
+    precompile_coupled_workload(; tiny=true, mumps=false, defaults=:cpu, near=true)
     precompile_worker_startup()
     precompile(run_worker, ())
     precompile_metal_host_signatures()

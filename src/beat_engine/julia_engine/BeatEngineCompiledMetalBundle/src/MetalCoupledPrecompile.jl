@@ -57,6 +57,7 @@ function metal_coupled_types(; radiation_replay::Bool=false)
         device_sparse_blocks=Nothing,
         field_cache=core.MetalFieldEvaluationCache{Float32},
         cuda_fem_analysis=Base.RefValue{Any},
+        near_static=Nothing,
         timings=cache_timings,
     ))
     cache = _metal_namedtuple_type((;

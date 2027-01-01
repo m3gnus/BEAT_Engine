@@ -11,6 +11,11 @@
       "file": "exterior_conforming.msh",
       "sha256": "f8fa0f9dccc9bfea25f3beaa68b1b39b4d0c07a908caf6d9ffdc2af33296b171",
       "origin": "tests/fixtures/exterior_conforming.msh"
+    },
+    {
+      "file": "near_correction_static_golden.json",
+      "sha256": "68af07dff712df279b22b445ed9f583d5e4c6e8d53a196ac53f16fbd60c98d1f",
+      "origin": "scripts/near_correction_static_golden.jl"
     }
   ]
 }

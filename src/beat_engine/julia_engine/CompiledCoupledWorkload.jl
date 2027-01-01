@@ -279,14 +279,21 @@ function reset_compiled_workload_state!()
     return nothing
 end
 
-function precompile_coupled_workload(; tiny::Bool, mumps::Bool, defaults::Symbol=:metal, radiation::Bool=false)
+# `near=true` turns the static near correction on (the coupled path's plan type and checks, on CPU BEM).
+function precompile_coupled_workload(; tiny::Bool, mumps::Bool, defaults::Symbol=:metal, radiation::Bool=false,
+    near::Bool=false)
     try
-        request = JSON.parse(JSON.json(coupled_workload_request(; tiny, radiation)))
+        request = coupled_workload_request(; tiny, radiation)
+        near && merge!(request["solver_options"], near_correction_workload_options())
+        request = JSON.parse(JSON.json(request))
         withenv(coupled_workload_environment(; mumps, defaults)...) do
-            check_coupled_workload(solve_coupled_workload(request); mumps, defaults, radiation)
+            run = solve_coupled_workload(request)
+            check_coupled_workload(run; mumps, defaults, radiation)
+            # The small cube selects no pairs: this caches the coupled path's plan and checks, not the scatter.
+            near && @assert all(haskey(result["diagnostics"], "near_correction") for result in run.results)
         end
     catch exception
-        @warn "BEAT compiled coupled workload failed" tiny mumps defaults radiation exception=(exception, catch_backtrace())
+        @warn "BEAT compiled coupled workload failed" tiny mumps defaults radiation near exception=(exception, catch_backtrace())
     finally
         try
             reset_compiled_workload_state!()

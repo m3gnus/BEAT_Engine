@@ -189,6 +189,7 @@ function _beat_cpu_bm_regular_test_simd!(
     lhs, rhs, q_neumann, test_data::BeatCpuElementData{T}, test_quad::BeatCpuRegularQuadratureData{T},
     trial_elements, ssoa::BeatCpuRegularSoA{T},
     k::T, equation::BeatCpuPressureEquation{T,Damped}, scratch::BeatCpuRegularScratch{T}, skip_adjacent::Bool,
+    excluded::Vector{Int32}=_NEAR_STATIC_NONE,
     blocks=1:_BEAT_CPU_REGULAR_BLOCK_SIZE:ssoa.n, first_trial::Bool=true, last_trial::Bool=true,
 ) where {T<:AbstractFloat,Damped}
     block = _BEAT_CPU_REGULAR_BLOCK_SIZE
@@ -202,7 +203,7 @@ function _beat_cpu_bm_regular_test_simd!(
     @inbounds for j0 in blocks
         m = min(block, ssoa.n - j0 + 1)
         off = j0 - 1
-        _beat_cpu_block_jacobians!(jac, ssoa, test_data.face, area4, off, m, skip_adjacent)
+        _beat_cpu_block_jacobians!(jac, ssoa, test_data.face, area4, off, m, skip_adjacent, excluded)
         driven = _beat_cpu_block_driven(q_neumann, dp0_dofs, off, m)
         first_trial && (fill!(lre, zero(T)); fill!(lim, zero(T)))
         fill!(rre, zero(T)); fill!(rim, zero(T))
@@ -254,7 +255,16 @@ function _beat_cpu_bm_regular_test_simd!(
             rhs, q_neumann, rre, rim, lre, lim, jac, dp0_dofs, test_data.p1_dofs, off, m,
         )
         skip_adjacent && _beat_cpu_clear_touching!(lre, lim, ssoa.at_vertex, test_data.face, off, m)
+        first_trial && _beat_cpu_clear_excluded!(lre, lim, excluded, off, m)
         last_trial && _beat_cpu_scatter_block!(lhs, ssoa.scatter[off ÷ block + 1], lre, lim, test_data.p1_dofs)
     end
     return nothing
+end
+
+# The static near correction: these equations keep -D and -S only, at k + i decay.
+function _near_static_foreach_bm_block(f, plan, p1_space, dp0_space, k, equation::BeatCpuPressureEquation, ::Type{C}) where {C}
+    wavenumber = iszero(equation.decay) ? k : complex(Float64(k), Float64(equation.decay))
+    return _near_static_foreach_block(plan, p1_space, dp0_space, wavenumber) do rows, columns, dp0, block
+        f(rows, columns, dp0, C.(-block.double_layer), C.(-block.single_layer))
+    end
 end

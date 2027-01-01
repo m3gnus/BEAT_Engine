@@ -163,9 +163,11 @@ function _beat_cpu_trial_sets(elements::Vector{BeatCpuElementData{T}}, quadratur
 end
 
 # One test element against every trial set, a block at a time: a block and its
-# reflections fill the same matrix entries, so they are written together.
+# reflections fill the same matrix entries, so they are written together. `excluded`
+# holds, per set and test element, the positions the static near correction owns.
 function _beat_cpu_apply_trial_sets!(
     apply_test!, sets::Vector{BeatCpuTrialSet{T}}, test_data::BeatCpuElementData{T}, test_quad, coarse_quad, k::T, work,
+    excluded=nothing, test_index::Int=0,
 ) where {T<:AbstractFloat}
     block = _BEAT_CPU_REGULAR_BLOCK_SIZE
     center = _beat_cpu_centroid(test_data)
@@ -176,10 +178,11 @@ function _beat_cpu_apply_trial_sets!(
         for (i, set) in enumerate(sets)
             # Only the direct set can hold elements that touch the test element.
             direct, last_set = i == 1, i == length(sets)
+            skip = near_correction_static_excluded(excluded, i, test_index)
             if coarse_quad !== nothing && _beat_cpu_is_far(set.bounds, b, center, radius, edge, k)
-                apply_test!(test_data, coarse_quad, set.elements, set.far, work, direct, blocks, direct, last_set)
+                apply_test!(test_data, coarse_quad, set.elements, set.far, work, direct, skip, blocks, direct, last_set)
             else
-                apply_test!(test_data, test_quad, set.elements, set.near, work, direct, blocks, direct, last_set)
+                apply_test!(test_data, test_quad, set.elements, set.near, work, direct, skip, blocks, direct, last_set)
             end
         end
     end

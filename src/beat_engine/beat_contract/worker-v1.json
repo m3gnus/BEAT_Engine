@@ -89,5 +89,13 @@
   ],
   "fem_wall_loss_scopes": [
     "boundary"
-  ]
+  ],
+  "near_correction_schemes": {
+    "cpu": [
+      "static"
+    ],
+    "metal": [
+      "static"
+    ]
+  }
 }

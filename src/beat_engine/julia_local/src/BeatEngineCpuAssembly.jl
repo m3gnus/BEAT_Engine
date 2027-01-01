@@ -41,6 +41,8 @@ struct BeatCpuAssemblyCache{T<:AbstractFloat}
     symmetry_mode::Symbol
     singular_order::Int
     rule::TriangleRule{T}
+    # The static near correction the image singular caches were filtered for, or nothing.
+    near_static::Union{Nothing,NearCorrectionStaticPlan}
 end
 
 function _beat_cpu_element_data(mesh::BoundaryMesh{T}, p1_space::P1Space, dp0_space::DP0Space) where {T<:AbstractFloat}
@@ -382,6 +384,7 @@ function _beat_cpu_accumulate_regular_test!(
     trial_indices,
     k::T,
     regular_quadrature,
+    excluded::Vector{Int32}=_NEAR_STATIC_NONE,
 ) where {T<:AbstractFloat}
     test_data = elements[test_index]
     test_quad = regular_quadrature[test_index]
@@ -389,6 +392,7 @@ function _beat_cpu_accumulate_regular_test!(
     for trial_index in trial_indices
         trial_data = elements[trial_index]
         elements_are_adjacent(test_data.face, trial_data.face) && continue
+        _near_static_skip(excluded, trial_index) && continue
 
         _beat_cpu_accumulate_regular_pair!(
             single_layer,
@@ -420,11 +424,13 @@ function _beat_cpu_accumulate_regular_image_test!(
     k::T,
     regular_quadrature,
     image_quadrature,
+    excluded::Vector{Int32}=_NEAR_STATIC_NONE,
 ) where {T<:AbstractFloat}
     test_data = elements[test_index]
     test_quad = regular_quadrature[test_index]
 
     for trial_index in trial_indices
+        _near_static_skip(excluded, trial_index) && continue
         trial_data = image_elements[trial_index]
         _beat_cpu_accumulate_regular_pair!(
             single_layer,
@@ -491,6 +497,8 @@ function _beat_cpu_image_singular_cache(
     element_indices,
     transform::SymmetryTransform;
     tolerance::T=T(1e-8),
+    near_static=nothing,
+    transform_index::Int=0,
 ) where {T<:AbstractFloat}
     base_rules = Dict(
         :coincident => duffy_rule(T, singular_order, :coincident),
@@ -523,7 +531,12 @@ function _beat_cpu_image_singular_cache(
         pair_count += 1
     end
 
-    return BeatCpuImageSingularCache{T}(pairs_by_test, rules, pair_count)
+    cache = BeatCpuImageSingularCache{T}(pairs_by_test, rules, pair_count)
+    near_static === nothing && return cache
+    transform_index > 1 || error("An image singular cache filtered for the static near correction needs its transform index.")
+    filtered = _near_static_filtered_pairs(cache, near_static, transform_index)
+    filtered === nothing && return cache
+    return BeatCpuImageSingularCache{T}(filtered[1], rules, filtered[2])
 end
 
 function build_beat_cpu_assembly_cache(
@@ -535,9 +548,11 @@ function build_beat_cpu_assembly_cache(
     element_indices=eachindex(mesh.faces),
     threaded::Bool=true,
     symmetry_mode::Symbol=:off,
+    near_static=nothing,
 ) where {T<:AbstractFloat}
     normalized_mode = normalized_symmetry_mode(symmetry_mode)
     indices = collect(element_indices)
+    _near_static_check(near_static, mesh, normalized_mode, indices)
     elements = _beat_cpu_element_data(mesh, p1_space, dp0_space)
     regular_quadrature = _beat_cpu_regular_quadrature_data(mesh, rule)
     threaded_enabled = threaded && Threads.nthreads() > 1
@@ -546,10 +561,11 @@ function build_beat_cpu_assembly_cache(
     image_elements = Vector{BeatCpuElementData{T}}[]
     image_quadrature = Vector{BeatCpuRegularQuadratureData{T}}[]
     image_singular_caches = BeatCpuImageSingularCache{T}[]
-    for transform in image_transforms
+    for (image_index, transform) in enumerate(image_transforms)
         push!(image_elements, _beat_cpu_reflect_element_data(elements, transform))
         push!(image_quadrature, _beat_cpu_reflect_regular_quadrature_data(regular_quadrature, transform))
-        push!(image_singular_caches, _beat_cpu_image_singular_cache(mesh, singular_order, indices, transform))
+        push!(image_singular_caches, _beat_cpu_image_singular_cache(mesh, singular_order, indices, transform;
+            near_static=near_static, transform_index=image_index + 1))
     end
     return BeatCpuAssemblyCache(
         indices,
@@ -565,6 +581,7 @@ function build_beat_cpu_assembly_cache(
         normalized_mode,
         singular_order,
         rule,
+        near_static,
     )
 end
 
@@ -753,11 +770,14 @@ function assemble_regular_galerkin_operators_cpu(
     image_near_correction_cache=nothing,
     symmetry_mode::Symbol=:off,
     regular_kernel::Symbol=:scalar,
+    near_static=nothing,
     large_panels=nothing,
 ) where {T<:AbstractFloat}
     regular_kernel = _beat_cpu_validated_regular_kernel(regular_kernel)
     k = outgoing_wavenumber(k)
     symmetry_mode = normalized_symmetry_mode(symmetry_mode)
+    near_static = _near_static_resolve(near_static, cpu_cache)
+    _near_static_require_alone(near_static, near_correction_cache, image_near_correction_cache)
     large_panels === nothing || !skip_singular || error("Large-panel integration corrects the singular pass; it cannot skip it.")
     _large_panel_require_singular_order(large_panels, singular_order)
     large_panels === nothing || (near_correction_cache === nothing && image_near_correction_cache === nothing) ||
@@ -770,6 +790,8 @@ function assemble_regular_galerkin_operators_cpu(
     end
 
     indices = cpu_cache === nothing ? collect(element_indices) : cpu_cache.indices
+    _near_static_check(near_static, mesh, symmetry_mode, indices)
+    _near_static_require_singular(near_static, skip_singular)
     p1_count = p1_space.global_dof_count
     dp0_count = dp0_space.global_dof_count
     single_layer = zeros(Complex{T}, p1_count, dp0_count)
@@ -795,7 +817,7 @@ function assemble_regular_galerkin_operators_cpu(
     regular_elapsed = regular_kernel === :simd ? (@elapsed _beat_cpu_accumulate_regular_simd_pass!(
         single_layer, double_layer, adjoint_double_layer, hypersingular,
         mesh, elements, regular_quadrature, indices, color_groups,
-        threaded_enabled, image_transforms, cpu_cache, k,
+        threaded_enabled, image_transforms, cpu_cache, k, near_static,
     )) : @elapsed begin
         if threaded_enabled
             for group in color_groups
@@ -810,6 +832,7 @@ function assemble_regular_galerkin_operators_cpu(
                         indices,
                         k,
                         regular_quadrature,
+                        near_correction_static_excluded(near_static, 1, group[group_index]),
                     )
                 end
             end
@@ -825,6 +848,7 @@ function assemble_regular_galerkin_operators_cpu(
                     indices,
                     k,
                     regular_quadrature,
+                    near_correction_static_excluded(near_static, 1, test_index),
                 )
             end
         end
@@ -851,6 +875,7 @@ function assemble_regular_galerkin_operators_cpu(
                             k,
                             regular_quadrature,
                             image_quadrature,
+                            near_correction_static_excluded(near_static, transform_index + 1, group[group_index]),
                         )
                     end
                 end
@@ -868,6 +893,7 @@ function assemble_regular_galerkin_operators_cpu(
                         k,
                         regular_quadrature,
                         image_quadrature,
+                        near_correction_static_excluded(near_static, transform_index + 1, test_index),
                     )
                 end
             end
@@ -879,7 +905,10 @@ function assemble_regular_galerkin_operators_cpu(
     skipped_pairs = adjacent_pairs
 
     if !skip_singular
-        cache = singular_cache === nothing ? build_singular_correction_cache(mesh, singular_order, indices) : singular_cache
+        cache = near_correction_static_filter_singular_cache(
+            singular_cache === nothing ? build_singular_correction_cache(mesh, singular_order, indices) : singular_cache,
+            near_static,
+        )
         singular_elapsed = @elapsed begin
             if threaded_enabled
                 for group in color_groups
@@ -924,7 +953,8 @@ function assemble_regular_galerkin_operators_cpu(
         if !skip_singular
             for (transform_index, transform) in enumerate(image_transforms)
                 image_cache = cpu_cache === nothing ?
-                    _beat_cpu_image_singular_cache(mesh, singular_order, indices, transform) :
+                    _beat_cpu_image_singular_cache(mesh, singular_order, indices, transform;
+                        near_static=near_static, transform_index=transform_index + 1) :
                     cpu_cache.image_singular_caches[transform_index]
                 image_singular_pairs += image_cache.pair_count
                 image_cache.pair_count == 0 && continue
@@ -1003,6 +1033,15 @@ function assemble_regular_galerkin_operators_cpu(
     end
     timing !== nothing && (timing["near_pair_corrections_cpu_scatter"] = near_elapsed)
 
+    # The static near correction: P's moment-rebuilt blocks, before the row weights.
+    static_elapsed = @elapsed if near_static !== nothing
+        near_pair_count += near_correction_static_add_operators!(
+            (single_layer=single_layer, double_layer=double_layer,
+             adjoint_double_layer=adjoint_double_layer, hypersingular=hypersingular),
+            near_static, p1_space, dp0_space, k,
+        )
+    end
+    timing !== nothing && near_static !== nothing && (timing["near_static_cpu_scatter"] = static_elapsed)
     if large_panels !== nothing
         panel_elapsed = @elapsed _beat_cpu_apply_large_panels!(
             (
@@ -1020,7 +1059,8 @@ function assemble_regular_galerkin_operators_cpu(
             color_groups,
             threaded_enabled,
             image_transforms,
-            k,
+            k;
+            near_static=near_static,
         )
         timing !== nothing && (timing["large_panel_corrections_cpu"] = panel_elapsed)
     end

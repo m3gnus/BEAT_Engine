@@ -34,6 +34,7 @@ def test_schema_uses_only_keywords_supported_by_both_validators():
         "minLength",
         "minimum",
         "exclusiveMinimum",
+        "maximum",
     }
 
     def check(schema):

@@ -9,7 +9,8 @@
 #
 # Image-touching pairs are not skipped here, unlike in the fused kernels: the
 # host's singular correction takes the same form as on the CPU, which assumes
-# the regular correction reached them.
+# the regular correction reached them. The static near correction's pairs are
+# skipped, by the same bitmap the fused kernels read.
 
 # One launch stays below this many point pairs. A chunk can be all large panels.
 const _METAL_LARGE_PANEL_LAUNCH_POINT_PAIRS = 1.5e9
@@ -109,10 +110,12 @@ function _launch_metal_large_panel_kernels!(blocks, packed, cache, gather_tables
     chunk_start, chunk_count, pair_stride, tile_x, tile_y)
     element_count = length(cache.element_indices)
     spans = _metal_large_panel_spans(tables, chunk_start, chunk_count)
-    for transform in transforms
+    for (transform_number, transform) in enumerate(transforms)
         (pair_offsets, singular_trial_indices, skip_mode, trial_sign_x, trial_sign_y, trial_sign_z,
          trial_curl_sign_x, trial_curl_sign_y, trial_curl_sign_z) = transform
         panel_skip_mode = skip_mode == Int32(1) ? Int32(2) : skip_mode
+        # The static near correction's pairs are its alone, as in the fused kernels.
+        near_bits, near_row_words = _metal_near_static_bitmap(cache, transform_number)
         for (span_start, span_count, test_start, test_count) in spans
             Metal.@metal threads=(tile_x, tile_y) groups=(cld(test_count, tile_x), cld(span_count, tile_y)) _metal_large_panel_blocks_kernel!(
                 blocks, tables.points4, tables.coords4, tables.offsets, packed.normals4, cache.areas, packed.curls4,
@@ -121,6 +124,7 @@ function _launch_metal_large_panel_kernels!(blocks, packed, cache, gather_tables
                 Int32(chunk_start), Int32(span_start - chunk_start), Int32(span_count), pair_stride,
                 k, inv(k), Int32(cache.face_count), pair_offsets, singular_trial_indices, panel_skip_mode,
                 trial_sign_x, trial_sign_y, trial_sign_z, trial_curl_sign_x, trial_curl_sign_y, trial_curl_sign_z,
+                near_bits, near_row_words,
             )
         end
     end
@@ -164,6 +168,7 @@ function _metal_large_panel_blocks_kernel!(
     chunk_start::Int32, span_offset::Int32, span_count::Int32, pair_stride::Int32,
     k, inverse_k, face_count::Int32, pair_offsets, singular_trial_indices, skip_mode,
     trial_sign_x, trial_sign_y, trial_sign_z, trial_curl_sign_x, trial_curl_sign_y, trial_curl_sign_z,
+    near_bits, near_row_words::Int32,
 )
     position = thread_position_in_grid_2d()
     test_position = Int32(position.x) + test_offset
@@ -182,6 +187,7 @@ function _metal_large_panel_blocks_kernel!(
     # A small panel's fine range is its base range.
     test_fine_start == test_base_start && trial_fine_start == trial_base_start && return nothing
     _metal_pair_is_skipped(faces, face_count, test_index, trial_index, pair_offsets, singular_trial_indices, skip_mode) && return nothing
+    _metal_pair_is_near_static(near_bits, near_row_words, test_index, trial_index) && return nothing
     T = typeof(k)
     @inbounds tn = normals4[test_index]
     @inbounds rn = normals4[trial_index]

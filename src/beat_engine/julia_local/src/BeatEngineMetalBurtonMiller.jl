@@ -307,6 +307,7 @@ function _launch_metal_fused_pair_kernels!(lhs, rhs_partial, q_neumann, cache::M
         for (transform_number, transform) in enumerate(transforms)
             (pair_offsets, singular_trial_indices, skip_mode, trial_sign_x, trial_sign_y, trial_sign_z,
              trial_curl_sign_x, trial_curl_sign_y, trial_curl_sign_z) = transform
+            near_bits, near_row_words = _metal_near_static_bitmap(cache, transform_number)
             Metal.@metal threads=(tile_x, tile_y) groups=(cld(element_count, tile_x), cld(chunk_count, tile_y)) _metal_fused_pair_blocks_kernel!(
                 blocks, packed.points4, packed.normals4, cache.areas, packed.curls4, cache.faces, tables.elements,
                 cache.rule_points, cache.rule_weights,
@@ -314,6 +315,7 @@ function _launch_metal_fused_pair_kernels!(lhs, rhs_partial, q_neumann, cache::M
                 k, inv(k), Int32(cache.face_count), Val(packed.rule), Val(rule_count),
                 pair_offsets, singular_trial_indices, skip_mode,
                 trial_sign_x, trial_sign_y, trial_sign_z, trial_curl_sign_x, trial_curl_sign_y, trial_curl_sign_z,
+                near_bits, near_row_words,
                 Val(transform_number > 1),
             )
             stamp = _metal_fused_stage!(stage_timings, "fused_pairs", timed, stamp)
@@ -635,6 +637,7 @@ function assemble_burton_miller_neumann_system_metal(
     element_indices=eachindex(mesh.faces),
     symmetry_mode::Symbol=:off,
     timing=nothing,
+    near_static=nothing,
     large_panels=nothing,
 ) where {T<:AbstractFloat}
     _require_metal!()
@@ -648,6 +651,9 @@ function assemble_burton_miller_neumann_system_metal(
     normalized_mode = normalized_symmetry_mode(symmetry_mode)
     device_cache.symmetry_mode == normalized_mode ||
         error("Metal assembly cache symmetry mode $(device_cache.symmetry_mode) does not match requested $(normalized_mode).")
+    near_static = _near_static_resolve(near_static, device_cache)
+    _near_static_require_singular(near_static, skip_singular)
+    _near_static_require_host_singular(near_static, device_singular_cache, singular_cache)
     q_host = q_neumann isa AbstractMatrix ? q_neumann : reshape(q_neumann, :, 1)
     size(q_host, 1) == dp0_space.global_dof_count ||
         error("Fused Metal Burton-Miller assembly needs one Neumann row per DP0 dof.")
@@ -730,7 +736,10 @@ function assemble_burton_miller_neumann_system_metal(
 
         indices = device_cache.element_indices
         correction_cache = singular_cache === nothing ?
-            build_singular_correction_cache(mesh, singular_order, indices) : singular_cache
+            near_correction_static_filter_singular_cache(build_singular_correction_cache(mesh, singular_order, indices), near_static) :
+            singular_cache
+        # A device singular cache is built from this host cache, so the host cache must already be filtered.
+        near_static === nothing || _near_static_check_singular_cache(correction_cache, near_static, 1, "Metal")
         singular_pairs = 0
         image_singular_pairs = 0
         if !skip_singular
@@ -759,17 +768,28 @@ function assemble_burton_miller_neumann_system_metal(
             image_singular_pairs = device_cache.image_singular_pair_count
         end
 
+        # The static near correction: P's Burton-Miller blocks, before the row weights.
+        near_static_pairs = 0
+        static_elapsed = @elapsed if near_static !== nothing && near_correction_static_pair_count(near_static) > 0
+            q_values = q_host isa MtlArray ? Array(q_host) : q_host
+            near_static_pairs = _metal_host_edit!((lhs, rhs)) do host_lhs, host_rhs
+                near_correction_static_add_burton_miller!(
+                    host_lhs, host_rhs, q_values, near_static, p1_space, dp0_space, k, burton_miller_coupling(k),
+                )
+            end
+        end
+        timing !== nothing && near_static !== nothing && (timing["metal_fused_near_static"] = static_elapsed)
         q_complex = Complex{T}.(Array(q_host))
         if large_panels !== nothing
             panel_elapsed = @elapsed _metal_host_edit!(
                 (lhs, rhs), mesh, p1_space, dp0_space, rule, indices,
             ) do host, elements, quadrature, groups
-                # The pair kernels already moved the regular pairs to their fine rules.
+                # The pair kernels already moved the regular pairs outside P to their fine rules.
                 _beat_cpu_bm_apply_large_panel_singular!(
                     host[1], host[2], q_complex, mesh, large_panels,
                     BeatCpuPanelPasses(mesh, large_panels, elements, quadrature, device_cache.image_transforms),
                     correction_cache, indices, groups, Threads.nthreads() > 1, device_cache.image_transforms, k,
-                    burton_miller_coupling(k), _beat_cpu_duffy_rule_soas,
+                    burton_miller_coupling(k), _beat_cpu_duffy_rule_soas; near_static=near_static,
                 )
             end
             timing !== nothing && (timing["metal_fused_large_panels"] = panel_elapsed)
@@ -815,6 +835,7 @@ function assemble_burton_miller_neumann_system_metal(
                 image_count * total_pairs - image_singular_pairs,
             singular_pairs=singular_pairs,
             image_singular_pairs=image_singular_pairs,
+            near_static_pairs=near_static_pairs,
             drive_count=drive_count,
             on_gpu=true,
             gpu_backend=:metal,

@@ -151,6 +151,18 @@ end
     return nothing
 end
 
+# The same for excluded positions, before any other trial set adds to them.
+@inline function _beat_cpu_clear_excluded!(re::Matrix{T}, im::Matrix{T}, excluded, off::Int, m::Int) where {T<:AbstractFloat}
+    for position in excluded
+        off < position <= off + m || continue
+        for col in 1:9
+            re[position - off, col] = zero(T)
+            im[position - off, col] = zero(T)
+        end
+    end
+    return nothing
+end
+
 @inline function _beat_cpu_scatter_block!(
     matrix, scatter::BeatCpuBlockScatter, re::Matrix{T}, im::Matrix{T}, rows,
 ) where {T<:AbstractFloat}
@@ -197,12 +209,17 @@ struct BeatCpuRegularSoA{T<:AbstractFloat}
     at_vertex::Vector{Vector{Int}}
 end
 
-# Jacobians of a block, zero for trial elements that touch the test element.
+# Jacobians of a block, zero for trial elements that touch the test element and for
+# the trial positions in `excluded`, which the static near correction integrates.
 @inline function _beat_cpu_block_jacobians!(
     jac::Vector{T}, ssoa::BeatCpuRegularSoA{T}, face, area4::T, off::Int, m::Int, skip_adjacent::Bool,
+    excluded::Vector{Int32}=_NEAR_STATIC_NONE,
 ) where {T<:AbstractFloat}
     @inbounds @simd ivdep for j in 1:m
         jac[j] = area4 * ssoa.area[off + j]
+    end
+    @inbounds for position in excluded
+        off < position <= off + m && (jac[position - off] = zero(T))
     end
     skip_adjacent || return nothing
     for vertex in face
@@ -327,6 +344,7 @@ function _beat_cpu_bm_regular_test_simd!(
     lhs, rhs, q_neumann, test_data::BeatCpuElementData{T}, test_quad::BeatCpuRegularQuadratureData{T},
     trial_elements, ssoa::BeatCpuRegularSoA{T},
     k::T, coupling::Complex{T}, scratch::BeatCpuRegularScratch{T}, skip_adjacent::Bool,
+    excluded::Vector{Int32}=_NEAR_STATIC_NONE,
     blocks=1:_BEAT_CPU_REGULAR_BLOCK_SIZE:ssoa.n, first_trial::Bool=true, last_trial::Bool=true,
 ) where {T<:AbstractFloat}
     block = _BEAT_CPU_REGULAR_BLOCK_SIZE
@@ -343,7 +361,7 @@ function _beat_cpu_bm_regular_test_simd!(
     @inbounds for j0 in blocks
         m = min(block, n - j0 + 1)
         off = j0 - 1
-        _beat_cpu_block_jacobians!(jac, ssoa, test_data.face, area4, off, m, skip_adjacent)
+        _beat_cpu_block_jacobians!(jac, ssoa, test_data.face, area4, off, m, skip_adjacent, excluded)
         @simd ivdep for j in 1:m
             kn[j] = k2 * (tnx * snx[off + j] + tny * sny[off + j] + tnz * snz[off + j])
         end
@@ -424,6 +442,7 @@ function _beat_cpu_bm_regular_test_simd!(
             rhs, q_neumann, rre, rim, lre, lim, jac, ssoa.dp0_dofs, test_data.p1_dofs, off, m,
         )
         skip_adjacent && _beat_cpu_clear_touching!(lre, lim, ssoa.at_vertex, test_data.face, off, m)
+        first_trial && _beat_cpu_clear_excluded!(lre, lim, excluded, off, m)
         last_trial && _beat_cpu_scatter_block!(lhs, ssoa.scatter[off ÷ block + 1], lre, lim, test_data.p1_dofs)
     end
     return nothing
@@ -454,6 +473,7 @@ function _beat_cpu_accumulate_regular_test_simd!(
     test_data::BeatCpuElementData{T}, test_quad::BeatCpuRegularQuadratureData{T},
     trial_elements, ssoa::BeatCpuRegularSoA{T}, k::T,
     scratch::BeatCpuOperatorRegularScratch{T}, skip_adjacent::Bool,
+    excluded::Vector{Int32}=_NEAR_STATIC_NONE,
 ) where {T<:AbstractFloat}
     block = _BEAT_CPU_REGULAR_BLOCK_SIZE
     tnx, tny, tnz = test_data.normal
@@ -466,7 +486,7 @@ function _beat_cpu_accumulate_regular_test_simd!(
     @inbounds for j0 in 1:block:ssoa.n
         m = min(block, ssoa.n - j0 + 1)
         off = j0 - 1
-        _beat_cpu_block_jacobians!(jac, ssoa, test_data.face, area4, off, m, skip_adjacent)
+        _beat_cpu_block_jacobians!(jac, ssoa, test_data.face, area4, off, m, skip_adjacent, excluded)
         @simd ivdep for j in 1:m
             kn[j] = k2 * (tnx * snx[off + j] + tny * sny[off + j] + tnz * snz[off + j])
         end
@@ -565,6 +585,8 @@ function _beat_cpu_accumulate_regular_test_simd!(
             _beat_cpu_clear_touching!(lre, lim, ssoa.at_vertex, test_data.face, off, m)
             _beat_cpu_clear_touching!(hbre, hbim, ssoa.at_vertex, test_data.face, off, m)
         end
+        _beat_cpu_clear_excluded!(lre, lim, excluded, off, m)
+        _beat_cpu_clear_excluded!(hbre, hbim, excluded, off, m)
         scatter = ssoa.scatter[off ÷ block + 1]
         _beat_cpu_scatter_block!(double_layer, scatter, lre, lim, test_data.p1_dofs)
         _beat_cpu_scatter_block!(hypersingular, scatter, hbre, hbim, test_data.p1_dofs)
@@ -618,10 +640,12 @@ end
 function _beat_cpu_regular_simd_pass!(
     apply_test!, elements::Vector{BeatCpuElementData{T}}, regular_quadrature,
     indices, color_groups, threaded_enabled::Bool, image_transforms, cpu_cache, scratch,
+    near_static=nothing,
 ) where {T<:AbstractFloat}
     soa = BeatCpuRegularSoA(elements, regular_quadrature, indices)
     _beat_cpu_regular_simd_groups!(color_groups, scratch, threaded_enabled) do test_index, work
-        apply_test!(elements[test_index], regular_quadrature[test_index], elements, soa, work, true)
+        apply_test!(elements[test_index], regular_quadrature[test_index], elements, soa, work, true,
+            near_correction_static_excluded(near_static, 1, test_index))
     end
     for (transform_index, transform) in enumerate(image_transforms)
         image_elements = cpu_cache === nothing ?
@@ -630,7 +654,8 @@ function _beat_cpu_regular_simd_pass!(
             _beat_cpu_reflect_regular_quadrature_data(regular_quadrature, transform) : cpu_cache.image_quadrature[transform_index]
         image_soa = BeatCpuRegularSoA(image_elements, image_quadrature, indices; tables=soa)
         _beat_cpu_regular_simd_groups!(color_groups, scratch, threaded_enabled) do test_index, work
-            apply_test!(elements[test_index], regular_quadrature[test_index], image_elements, image_soa, work, false)
+            apply_test!(elements[test_index], regular_quadrature[test_index], image_elements, image_soa, work, false,
+                near_correction_static_excluded(near_static, transform_index + 1, test_index))
         end
     end
     return nothing
@@ -639,7 +664,7 @@ end
 function _beat_cpu_bm_regular_simd_pass!(
     lhs, rhs, q_neumann, mesh, elements::Vector{BeatCpuElementData{T}}, regular_quadrature,
     indices, color_groups, threaded_enabled::Bool, image_transforms, cpu_cache,
-    k::T, coupling; far_pairs::Bool=false,
+    k::T, coupling, near_static=nothing; far_pairs::Bool=false,
 ) where {T<:AbstractFloat}
     far = far_pairs ? BeatCpuFarPairs(elements, regular_quadrature, indices, abs(k)) : nothing
     # Keep regular scatter order identical when threading is disabled.
@@ -655,6 +680,7 @@ function _beat_cpu_bm_regular_simd_pass!(
     sets = _beat_cpu_trial_sets(
         elements, regular_quadrature, indices, far, image_elements, image_quadrature, image_transforms,
     )
+    excluded = near_correction_static_excluded_positions(near_static, first(sets).near.indices, length(sets))
     apply_test!(test_data, test_quad, trial_elements, soa, work, skip_adjacent, block_range...) =
         _beat_cpu_bm_regular_test_simd!(
             lhs, rhs, q_neumann, test_data, test_quad, trial_elements, soa, k, coupling, work, skip_adjacent, block_range...,
@@ -662,7 +688,7 @@ function _beat_cpu_bm_regular_simd_pass!(
     _beat_cpu_regular_simd_groups!(groups, scratch, threaded_enabled) do test_index, work
         _beat_cpu_apply_trial_sets!(
             apply_test!, sets, elements[test_index], regular_quadrature[test_index],
-            far === nothing ? nothing : far.quadrature[test_index], abs(k), work,
+            far === nothing ? nothing : far.quadrature[test_index], abs(k), work, excluded, test_index,
         )
     end
     _beat_cpu_transpose_square!(lhs)
@@ -673,6 +699,7 @@ function _beat_cpu_accumulate_regular_simd_pass!(
     single_layer, double_layer, adjoint_double_layer, hypersingular,
     mesh, elements::Vector{BeatCpuElementData{T}}, regular_quadrature,
     indices, color_groups, threaded_enabled::Bool, image_transforms, cpu_cache, k::T,
+    near_static=nothing,
 ) where {T<:AbstractFloat}
     # Keep regular scatter order identical when threading is disabled.
     groups = threaded_enabled ? color_groups : _beat_cpu_element_color_groups(mesh, indices)
@@ -682,10 +709,11 @@ function _beat_cpu_accumulate_regular_simd_pass!(
     _beat_cpu_transpose_square!(hypersingular)
     _beat_cpu_regular_simd_pass!(
         elements, regular_quadrature, indices, groups, threaded_enabled, image_transforms, cpu_cache, scratch,
-    ) do test_data, test_quad, trial_elements, soa, work, skip_adjacent
+        near_static,
+    ) do test_data, test_quad, trial_elements, soa, work, skip_adjacent, excluded
         _beat_cpu_accumulate_regular_test_simd!(
             single_layer, double_layer, adjoint_double_layer, hypersingular,
-            test_data, test_quad, trial_elements, soa, k, work, skip_adjacent,
+            test_data, test_quad, trial_elements, soa, k, work, skip_adjacent, excluded,
         )
     end
     _beat_cpu_transpose_square!(double_layer)

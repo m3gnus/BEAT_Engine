@@ -135,7 +135,8 @@ hook even on package-image cache hits. The test fails on any observed signature
 missing from the inventory, and never changes the inventory in a normal run.
 It covers Float32 fused and four-operator assembly, off/x/xy/ground symmetry,
 regular quadrature orders 1/2/4, two frequencies, two drive ports,
-37-point exterior pressure and radiation impedance. Diagnostic kernel modes
+37-point exterior pressure and radiation impedance, and the static near
+correction on (a thin slab on both exterior paths, and the coupled request). Diagnostic kernel modes
 and custom workloads can still compile additional specializations at runtime.
 
 After reviewing an engine or dependency change, regenerate explicitly on a

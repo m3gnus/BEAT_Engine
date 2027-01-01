@@ -128,9 +128,12 @@ function _condensed_accumulate_fused_test!(
     k::T,
     regular_quadrature,
     image_quadrature_sets,
+    near_static=nothing,
 ) where {T<:AbstractFloat}
     test_data = elements[test_index]
     test_quad = regular_quadrature[test_index]
+    # Pairs of the static near correction, per transform (1 = the base, 1 + m = image m).
+    base_excluded = BeatEngineCore.near_correction_static_excluded(near_static, 1, test_index)
     single_block = MVector{3,Complex{T}}(undef)
     adjoint_block = MVector{3,Complex{T}}(undef)
     double_block = MMatrix{3,3,Complex{T},9}(undef)
@@ -141,7 +144,8 @@ function _condensed_accumulate_fused_test!(
         # The base contribution skips self/adjacent pairs, which the singular correction handles
         # instead. Image contributions never skip: a reflected element is never adjacent to its
         # own source in the sense that matters here.
-        include_base = !BeatEngineCore.elements_are_adjacent(test_data.face, trial_data.face)
+        include_base = !BeatEngineCore.elements_are_adjacent(test_data.face, trial_data.face) &&
+            !BeatEngineCore._near_static_skip(base_excluded, trial_index)
         isempty(image_element_sets) && !include_base && continue
 
         fill!(single_block, zero(Complex{T}))
@@ -156,6 +160,9 @@ function _condensed_accumulate_fused_test!(
             )
         end
         for image_index in eachindex(image_element_sets)
+            BeatEngineCore._near_static_skip(
+                BeatEngineCore.near_correction_static_excluded(near_static, image_index + 1, test_index), trial_index,
+            ) && continue
             _condensed_accumulate_pair_blocks!(
                 single_block, adjoint_block, double_block, hyper_block,
                 test_data, image_element_sets[image_index][trial_index],
@@ -201,9 +208,11 @@ function assemble_condensed_regular_operators(
     singular_cache=nothing,
     cpu_cache=nothing,
     symmetry_mode::Symbol=:off,
+    near_static=nothing,
 ) where {T<:AbstractFloat}
     k = outgoing_wavenumber(k)
     symmetry_mode = BeatEngineCore.normalized_symmetry_mode(symmetry_mode)
+    near_static = BeatEngineCore._near_static_resolve(near_static, cpu_cache)
 
     if cpu_cache !== nothing
         cpu_cache.symmetry_mode == symmetry_mode || error("CPU assembly cache symmetry mode does not match the requested mode.")
@@ -213,6 +222,8 @@ function assemble_condensed_regular_operators(
     end
 
     indices = cpu_cache === nothing ? collect(element_indices) : cpu_cache.indices
+    BeatEngineCore._near_static_check(near_static, mesh, symmetry_mode, indices)
+    BeatEngineCore._near_static_require_singular(near_static, skip_singular)
     p1_count = p1_space.global_dof_count
     dp0_count = dp0_space.global_dof_count
     single_layer = zeros(Complex{T}, p1_count, dp0_count)
@@ -276,6 +287,7 @@ function assemble_condensed_regular_operators(
                         k,
                         regular_quadrature,
                         image_quadrature_sets,
+                        near_static,
                     )
                 end
             end
@@ -293,6 +305,7 @@ function assemble_condensed_regular_operators(
                     k,
                     regular_quadrature,
                     image_quadrature_sets,
+                    near_static,
                 )
             end
         end
@@ -303,9 +316,10 @@ function assemble_condensed_regular_operators(
     skipped_pairs = adjacent_pairs
 
     if !skip_singular
-        cache = singular_cache === nothing ?
-                build_singular_correction_cache(mesh, singular_order, indices) :
-                singular_cache
+        cache = BeatEngineCore.near_correction_static_filter_singular_cache(
+            singular_cache === nothing ? build_singular_correction_cache(mesh, singular_order, indices) : singular_cache,
+            near_static,
+        )
         singular_elapsed = @elapsed begin
             if threaded_enabled
                 for group in color_groups
@@ -350,7 +364,8 @@ function assemble_condensed_regular_operators(
         if !skip_singular
             for (transform_index, transform) in enumerate(image_transforms)
                 image_cache = cpu_cache === nothing ?
-                    BeatEngineCore._beat_cpu_image_singular_cache(mesh, singular_order, indices, transform) :
+                    BeatEngineCore._beat_cpu_image_singular_cache(mesh, singular_order, indices, transform;
+                        near_static=near_static, transform_index=transform_index + 1) :
                     cpu_cache.image_singular_caches[transform_index]
                 image_singular_pairs += image_cache.pair_count
                 image_cache.pair_count == 0 && continue
@@ -401,6 +416,17 @@ function assemble_condensed_regular_operators(
     end
     timing !== nothing && (timing["image_singular_corrections_cpu_scatter"] = image_singular_elapsed)
 
+    # The static near correction: P's moment-rebuilt blocks, before the row weights.
+    near_static_pairs = 0
+    static_elapsed = @elapsed if near_static !== nothing
+        near_static_pairs = BeatEngineCore.near_correction_static_add_operators!(
+            (single_layer=single_layer, double_layer=double_layer,
+             adjoint_double_layer=adjoint_double_layer, hypersingular=hypersingular),
+            near_static, p1_space, dp0_space, k,
+        )
+    end
+    timing !== nothing && near_static !== nothing && (timing["near_static_cpu_scatter"] = static_elapsed)
+
     BeatEngineCore._beat_cpu_apply_operator_p1_row_weights!(
         (
             single_layer=single_layer,
@@ -421,6 +447,7 @@ function assemble_condensed_regular_operators(
         singular_pairs=singular_pairs,
         skipped_pairs=skipped_pairs,
         image_singular_pairs=image_singular_pairs,
+        near_pair_count=near_static_pairs,
         cpu_color_count=length(color_groups),
         on_gpu=false,
         regular_kernel_mode=threaded_enabled ? "cpu_colored_threads" : "cpu_serial",
