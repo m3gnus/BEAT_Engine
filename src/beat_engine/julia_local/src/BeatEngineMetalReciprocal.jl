@@ -46,10 +46,21 @@ function _metal_reciprocal_tile_size(cache::MetalRegularAssemblyCache{T}, drive_
     tile = min(tile, max(cache.face_count, _METAL_RECIPROCAL_MIN_TILE))
     # The same memory budget as the stock pair scratch, and 32-bit indices in the kernels.
     budget = parse(Float64, get(ENV, "BLAB_METAL_GATHER_BUDGET_MB", "512")) * 1e6
-    tile = min(tile, floor(Int, sqrt(budget / (_METAL_RECIPROCAL_SLOTS * sizeof(_MetalFloat4)))),
+    tile = min(tile, _metal_reciprocal_budget_tile(budget, cache.p1_dof_count, drive_count),
         typemax(Int32) ÷ (cache.p1_dof_count * drive_count))
     fits = Int64(cache.p1_dof_count)^2 <= typemax(Int32) && Int64(cache.dp0_dof_count) * drive_count <= typemax(Int32)
     return fits && tile >= _METAL_RECIPROCAL_MIN_TILE ? tile : 0
+end
+
+# The largest tile whose pair scratch and right-hand-side partials (nodes x tile x drives) fit
+# the budget. The partials alone never push it below the smallest tile, because falling back
+# to the stock kernels would not save memory.
+function _metal_reciprocal_budget_tile(budget::Float64, nodes::Int, drive_count::Int)
+    pairs = _METAL_RECIPROCAL_SLOTS * sizeof(_MetalFloat4)
+    partials = Float64(nodes) * drive_count * sizeof(ComplexF32)
+    alone = floor(Int, sqrt(budget / pairs))
+    both = floor(Int, (sqrt(partials^2 + 4pairs * budget) - partials) / 2pairs)
+    return max(both, min(alone, _METAL_RECIPROCAL_MIN_TILE))
 end
 
 # The kernels' `Tile`, field for field.

@@ -149,9 +149,35 @@ end
         # No singular kernel takes this cache, and the singular pass runs after the tiles.
         @test_throws Exception metal_system(s, cache, q, K; reciprocal_tiles=true, device_singular_cache=:broken)
     end
+    withenv(TILES => "32") do
+        # Without the last tile's node range the loop over the tiles fails half-way, with work in flight.
+        queue = Metal.global_queue(Metal.device())
+        tables = Core_._metal_reciprocal_tables_for(cache, 32)
+        nodes = tables.gather.chunk_node_offsets
+        last_offset = pop!(nodes)
+        Metal.synchronize()
+        @test_throws BoundsError metal_system(s, cache, q, K; reciprocal_tiles=true)
+        # An open or unfinished command buffer here means that buffers were freed under running work.
+        @test queue.cmdbuf === nothing && isempty(queue.roots) && isempty(queue.cleanups)
+        push!(nodes, last_offset)
+    end
     after = metal_system(s, cache, q, K; reciprocal_tiles=true)
     @test after.matrix == expected.matrix && after.rhs == expected.rhs
     release_metal_regular_assembly_cache!(cache)
+end
+
+@testset "right-hand sides count in the memory budget" begin
+    size(nodes, drives; budget=512e6) = Core_._metal_reciprocal_budget_tile(budget, nodes, drives)
+    bytes(tile, nodes, drives) = 192.0 * tile^2 + 8.0 * nodes * drives * tile
+    # One or two drives on ordinary meshes keep the full tile.
+    @test all(size(nodes, drives) >= 512 for nodes in (500, 5_000, 20_000), drives in (1, 2))
+    for (nodes, drives) in ((20_000, 12), (50_000, 8), (5_000, 100))
+        tile = size(nodes, drives)
+        @test 32 < tile < 512
+        @test bytes(tile, nodes, drives) <= 512e6 < bytes(tile + 1, nodes, drives)
+    end
+    @test size(1_000_000, 50) == 32
+    @test size(10, 1; budget=1e5) < 32
 end
 
 @testset "tile setting" begin
