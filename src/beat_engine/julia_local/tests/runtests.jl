@@ -11,6 +11,7 @@ using LinearAlgebra
 
 include(joinpath(@__DIR__, "contract_tests.jl"))
 include(joinpath(@__DIR__, "exterior_impedance_matrix_tests.jl"))
+include(joinpath(@__DIR__, "compiled_near_correction_tests.jl"))
 include(joinpath(@__DIR__, "exterior_transducer_tests.jl"))
 include(joinpath(@__DIR__, "exterior_transducer_symmetry_tests.jl"))
 include(joinpath(@__DIR__, "exterior_transducer_precision_tests.jl"))
@@ -23,6 +24,7 @@ include(joinpath(@__DIR__, "metal_coupled_host_tests.jl"))
 include(joinpath(@__DIR__, "..", "src", "BeatEngineCore.jl"))
 using .BeatEngineCore
 include(joinpath(@__DIR__, "near_correction_rule_independence.jl"))
+include(joinpath(@__DIR__, "near_correction_static_tests.jl"))
 include(joinpath(@__DIR__, "compiled_ground_contract_tests.jl"))
 include(joinpath(@__DIR__, "source_ground_contract_tests.jl"))
 
@@ -105,6 +107,7 @@ include(joinpath(@__DIR__, "coupled_solver_tests.jl"))
 include(joinpath(@__DIR__, "speaker_rom_tests.jl"))
 include(joinpath(@__DIR__, "coupled_condensed_tests.jl"))
 include(joinpath(@__DIR__, "cpu_simd_kernel_tests.jl"))
+include(joinpath(@__DIR__, "near_correction_routes_tests.jl"))
 include(joinpath(@__DIR__, "large_panel_tests.jl"))
 include(joinpath(@__DIR__, "cpu_refinement_tests.jl"))
 include(joinpath(@__DIR__, "phasor_tests.jl"))

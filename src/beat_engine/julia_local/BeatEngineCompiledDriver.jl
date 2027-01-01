@@ -1048,6 +1048,21 @@ function exterior_output_fields!(fields, output_id, points_by_output, mesh, pres
     return fields[output_id]
 end
 
+"""The static near correction's plan for a compiled request, covering every requested frequency.
+
+`k_max` is the largest |k| the assembly will use, computed in the solve's own
+precision exactly as each frequency's wavenumber is.
+"""
+function compiled_near_correction_static_plan(mesh::BoundaryMesh{T}, symmetry_mode, near_options, frequencies_hz, sound_speed::T) where {T<:AbstractFloat}
+    isempty(frequencies_hz) && error("The static near correction needs at least one frequency.")
+    k_max = maximum(abs(Float64((T(2pi) * T(frequency)) / sound_speed)) for frequency in frequencies_hz)
+    return BeatEngineCore.build_near_correction_static_plan(
+        mesh, symmetry_mode; k_max=k_max,
+        separation=near_options.separation, singular_closeness=near_options.singular_closeness,
+        tier1_separation=near_options.tier1_separation, tier1_closeness=near_options.tier1_closeness,
+    )
+end
+
 """
 Emit `large_panel_warning` for this frequency unless the request already has,
 as a status event in event mode and on stderr otherwise, where stdout carries
@@ -1101,6 +1116,8 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     # four-operator path, and the effective mode is reported either way.
     direct_metal_assembly = backend == :metal && requested_assembly == "direct_system" &&
         metal_direct_assembly_available()
+    near_options = BeatEngineCore.near_correction_static_options(options)
+    near_options === nothing || BeatEngineCore.require_near_correction_static_backend(backend)
     assembly_mode = direct_cpu_assembly || direct_cuda_assembly || direct_metal_assembly ? "direct_system" : "operator_matrices"
     symmetry_mode = BeatEngineCore.normalized_symmetry_mode(get(options, "symmetry", "off"))
     sound_speed = FloatType(unbounded_region["sound_speed_m_per_s"])
@@ -1141,7 +1158,12 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     base_order = Int(get(options, "quadrature_order", 4))
     singular_order = Int(get(options, "singular_order", 4))
     base_rule = triangle_rule(FloatType, base_order)
-    singular_cache = build_singular_correction_cache(mesh, singular_order)
+    near_static = near_options === nothing ? nothing : compiled_near_correction_static_plan(
+        mesh, symmetry_mode, near_options, request["frequencies_hz"], sound_speed,
+    )
+    singular_cache = BeatEngineCore.near_correction_static_filter_singular_cache(
+        build_singular_correction_cache(mesh, singular_order), near_static,
+    )
     identity_p1_p1 = direct_cuda_assembly ? nothing : assemble_l2_identity_matrix(
         mesh, p1_space, dp0_space, base_rule, :p1, :p1; symmetry_mode=symmetry_mode,
     )
@@ -1169,6 +1191,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
             base_rule;
             singular_order=singular_order,
             symmetry_mode=symmetry_mode,
+            near_static=near_static,
         )
     else
         nothing
@@ -1337,6 +1360,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                     rule;
                     singular_order=singular_order,
                     symmetry_mode=symmetry_mode,
+                    near_static=near_static,
                 )
             end : nothing
             selected_device_cache = device_cache
@@ -1597,6 +1621,9 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                     "cache_setup_s" => 0.0,
                 ),
             )
+            # Present only with the correction on, so results without it keep their bytes.
+            near_static === nothing ||
+                (diagnostics["near_correction"] = BeatEngineCore.near_correction_static_diagnostics(near_static))
             if has_transducers
                 diagnostics["exterior_lumped_network"] = Dict(
                     "termination" => "shorted", "precision" => "float64",
@@ -2342,6 +2369,9 @@ function solve_interior_request(request, system, bounded_regions; event_mode=fal
     components = system["components"]
     ports = system["excitation_ports"]
     solver_options = get(request, "solver_options", Dict{String,Any}())
+    BeatEngineCore.near_correction_static_options(solver_options) === nothing || error(
+        "The near correction applies to BEM surfaces, and an interior FEM solve has none. Turn it off.",
+    )
     precision_name = lowercase(String(get(solver_options, "precision", "float64")))
     FloatType = if precision_name in ("float32", "complex64")
         Float32
@@ -3095,6 +3125,18 @@ function solve_request_impl(request; event_mode=false)
     singular_order = Int(get(solver_options, "singular_order", 2))
     validation_diagnostics = Bool(get(solver_options, "validation_diagnostics", true))
     cache_frequency_invariant = Bool(get(solver_options, "cache_frequency_invariant", true))
+    near_options = BeatEngineCore.near_correction_static_options(solver_options)
+    near_static = nothing
+    if near_options !== nothing
+        BeatEngineCore.require_near_correction_static_backend(bem_backend)
+        cache_frequency_invariant || error(
+            "The static near correction is built once per request and needs the frequency-invariant cache. Set " *
+            "cache_frequency_invariant to true, or turn the near correction off.",
+        )
+        near_static = compiled_near_correction_static_plan(
+            bem_mesh, symmetry_mode, near_options, request["frequencies_hz"], sound_speed,
+        )
+    end
     coupled_bem_assembly = Symbol(lowercase(String(get(solver_options, "coupled_bem_assembly", "auto"))))
     coupled_bem_image_fusion = Bool(get(solver_options, "coupled_bem_image_fusion", true))
     coupled_bem_max_registers = Int(get(solver_options, "coupled_bem_max_registers", 0))
@@ -3179,6 +3221,7 @@ function solve_request_impl(request; event_mode=false)
                 wall_impedances=fem_domains.wall_impedances,
                 thermoviscous_walls=fem_domains.thermoviscous_walls,
                 bem_backend=bem_backend,
+                near_static=near_static,
             )
         else
             prepare_coupled_cache(
@@ -3194,6 +3237,7 @@ function solve_request_impl(request; event_mode=false)
                 bulk_loss_factor_by_vertex=fem_domains.bulk_loss_factor_by_vertex,
                 wall_impedances=fem_domains.wall_impedances,
                 thermoviscous_walls=fem_domains.thermoviscous_walls,
+                near_static=near_static,
             )
         end
         cache_setup_s = (time_ns() - cache_setup_started) / 1.0e9
@@ -3915,6 +3959,8 @@ function solve_request_impl(request; event_mode=false)
                     solution.all_bem_replay_error for solution in solutions
                 )
             end
+            near_static === nothing ||
+                (diagnostics["near_correction"] = BeatEngineCore.near_correction_static_diagnostics(near_static))
             diagnostics["fem_interior_residual"] = use_condensed_solver && reconstruct_interior ?
                 maximum(solution.fem_interior_residual for solution in solutions) : nothing
             diagnostics["fem_interior_reconstruction"] = !use_condensed_solver ? "monolithic" :
@@ -4298,7 +4344,23 @@ function worker_ready_announcement()
     ready["compiled_worker"] = COMPILED_WORKER_LOAD[]
     ready["worker_cleanup_policies"] = ["aggressive", "cuda_reuse"]
     push!(ready["operations"], "reclaim")
+    # A backend this process cannot run the static scheme on (CUDA, ROCm, Metal not loaded, or
+    # Metal modes set by BLAB_METAL_* that skip the exclusion bitmap) advertises no scheme, so
+    # negotiation refuses the request before submission instead of the solve failing.
+    ready["near_correction_schemes"] = Dict{String,Any}(
+        backend => [scheme for scheme in schemes if scheme != "static" || _near_static_runs_on(backend)]
+        for (backend, schemes) in ready["near_correction_schemes"]
+    )
     return ready
+end
+
+# An unrecognised BLAB_METAL_* value fails the Metal solve that reads it; here it only withdraws the scheme.
+function _near_static_runs_on(backend)
+    try
+        return BeatEngineCore.near_correction_static_backend_refusal(Symbol(backend)) === nothing
+    catch
+        return false
+    end
 end
 
 function run_worker()

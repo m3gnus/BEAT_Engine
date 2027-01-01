@@ -72,6 +72,7 @@ function matches(value, kind)
     kind == "array" && return value isa AbstractVector
     kind == "string" && return value isa AbstractString
     kind == "null" && return value === nothing
+    kind == "boolean" && return value isa Bool
     number = value isa Real && !(value isa Bool)
     kind == "number" && return number
     kind == "integer" && return number && isinteger(value)
@@ -111,6 +112,7 @@ function validate(value, schema, path)
     elseif value isa Real && !(value isa Bool)
         haskey(schema, "minimum") && value < schema["minimum"] && fail(path, "below minimum")
         haskey(schema, "exclusiveMinimum") && value <= schema["exclusiveMinimum"] && fail(path, "must exceed minimum")
+        haskey(schema, "maximum") && value > schema["maximum"] && fail(path, "above maximum")
     end
 end
 

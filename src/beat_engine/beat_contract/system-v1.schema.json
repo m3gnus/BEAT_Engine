@@ -542,6 +542,25 @@
                 "exp(-i omega t)",
                 "exp(+i omega t)"
               ]
+            },
+            "near_correction_enabled": {
+              "type": "boolean"
+            },
+            "near_correction_scheme": {
+              "type": "string",
+              "enum": [
+                "static"
+              ]
+            },
+            "near_correction_separation": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 2
+            },
+            "near_correction_singular_closeness": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 2
             }
           }
         },

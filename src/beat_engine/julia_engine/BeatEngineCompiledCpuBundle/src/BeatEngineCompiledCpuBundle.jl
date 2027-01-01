@@ -92,7 +92,7 @@ function workload_request(mesh, symmetry)
                 "options" => Dict("points_m" => points)),
             Dict("id" => "z", "quantity" => "radiation_impedance", "target_ids" => [], "options" => Dict()),
         ],
-        "solver_options" => Dict("precision" => "float32", "bem_backend" => "cpu",
+        "solver_options" => Dict{String,Any}("precision" => "float32", "bem_backend" => "cpu",
             "symmetry" => symmetry),
     )
 end
@@ -132,6 +132,7 @@ include(joinpath(@__DIR__, "..", "..", "CompiledCoupledWorkload.jl"))
         rm(directory; force=true, recursive=true)
     end
     precompile_exterior_transducer_workload()
+    precompile_near_correction_workload()
     # CPU ships no MUMPS artifact. The tiny analogue caches the condensed path
     # with the beat_cpu defaults: flux elimination, CHOLMOD interface mass,
     # Float32 FEM with UMFPACK and the refined dense LU.
@@ -139,6 +140,8 @@ include(joinpath(@__DIR__, "..", "..", "CompiledCoupledWorkload.jl"))
     # Boundary Lab coupled projects also request interface-radiated pressure,
     # which retains the radiation replay and changes the coupled system's type.
     precompile_coupled_workload(; tiny=true, mumps=false, defaults=:cpu, radiation=true)
+    # The static near correction's coupled plan and checks.
+    precompile_coupled_workload(; tiny=true, mumps=false, defaults=:cpu, near=true)
     precompile_worker_startup()
     precompile(run_worker, ())
 end

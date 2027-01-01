@@ -31,6 +31,16 @@ end
             _metal_find_pair(pair_offsets, singular_trial_indices, test_index, trial_index) != 0
 end
 
+# The static near correction's exclusion: one bit per (test, trial) pair of the
+# transform being assembled (`near_correction_static_bitmap_words`). A row width
+# of 0 means no plan, and the placeholder bitmap is never read.
+@inline function _metal_pair_is_near_static(near_bits, near_row_words::Int32, test_index::Int32, trial_index::Int32)
+    near_row_words == Int32(0) && return false
+    column = trial_index - Int32(1)
+    @inbounds word = near_bits[(test_index - Int32(1)) * near_row_words + (column >> Int32(5)) + Int32(1)]
+    return ((word >> UInt32(column & Int32(31))) & UInt32(1)) != UInt32(0)
+end
+
 function _metal_regular_slp_adjoint_dlp_pairs_kernel!(
     single_layer,
     adjoint_double_layer,
