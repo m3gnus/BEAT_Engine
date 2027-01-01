@@ -99,6 +99,7 @@ mktempdir() do directory
         for (limit, expected) in (
             ("4", ["reciprocal_tiles", "packed_fused", "packed_fused"]),
             ("6", ["reciprocal_tiles", "reciprocal_tiles", "packed_fused"]),
+            (nothing, ["reciprocal_tiles", "reciprocal_tiles", "packed_fused"]),
         )
             withenv("BLAB_BEAT_LARGE_PANEL_KH" => limit) do
                 @test kernels(solve(request)) == expected

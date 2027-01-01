@@ -544,8 +544,8 @@ solves, in seconds, with other work running on the machine:
 
 | `BLAB_BEAT_LARGE_PANEL_KH` | Option off | Verified, stock kernels | Verified, tiles | Frequencies on tiles |
 | --- | --- | --- | --- | --- |
-| 4 (default) | 2.46 (2.41-2.56) | 2.46 (2.42-2.60) | 1.77 (1.71-1.91) | 27 of 33 |
-| 6 | 2.16 (2.12-2.20) | 2.18 (2.13-2.29) | 1.44 (1.39-1.56) | 30 of 33 |
+| 4 | 2.46 (2.41-2.56) | 2.46 (2.42-2.60) | 1.77 (1.71-1.91) | 27 of 33 |
+| 6 (Metal default) | 2.16 (2.12-2.20) | 2.18 (2.13-2.29) | 1.44 (1.39-1.56) | 30 of 33 |
 
 The gain depends on the mesh, the frequencies and the machine.
 
