@@ -134,7 +134,7 @@ function metal_host_signatures()
 end
 
 # Run the verified solve's host work on a small system: an accepted answer, a zero drive, and
-# a limit no Float32 answer can meet, which takes the corrections and the error message. The
+# a limit no answer can meet, which takes the corrections and the error message. The
 # last digits are adjusted only near the limit, so that step is called directly.
 function precompile_verified_solve_workload()
     core = BeatEngineCore
@@ -146,6 +146,9 @@ function precompile_verified_solve_workload()
     core.beat_verified_solve_diagnostics(report)
     defect, residuals = core.beat_verified_residual(A, b, pressure)
     core._verified_adjust_rounding!(A, b, pressure, defect, residuals, residuals[1])
+    # Below what Float32 can reach: the answer is refined and returned in Float64.
+    _, refined = core.beat_solve_verified_system(A, b; frequency=1f3, limit=1e-12)
+    core.beat_verified_solve_diagnostics(refined)
     try
         core.beat_solve_verified_system(A, b; frequency=1f3, limit=1e-30)
     catch exception

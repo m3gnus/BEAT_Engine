@@ -38,7 +38,9 @@ using .BeatEngineCore
         @test report.verification.returned_residuals[3] == 0
         @test all(<(1e-5), report.verification.returned_residuals)
         @test report.verification.returned_residuals[1:2] ≈ independent(A, b[:, 1:2], x) rtol = 1e-6
-        @test report.verification.corrections == 0
+        @test report.verification.corrections == report.verification.float64_steps == 0
+        @test isempty(report.verification.float32_copy_residuals)
+        @test !haskey(core.beat_verified_solve_diagnostics(report), "float32_copy_relative_residuals")
         # An accepted first answer is the plain LU answer, bit for bit.
         plain, _ = core.beat_solve_dense_system(A, b; method=:lu)
         @test x == plain
@@ -78,6 +80,7 @@ using .BeatEngineCore
         @test missed isa core.BeatVerifiedSolveError && missed.limit == core.BEAT_VERIFIED_COMBINED_LIMIT == 1e-3
         @test only(missed.relative_residuals) ≈ 1e-2 rtol = 1e-2
         @test occursin("77.0 Hz", sprint(showerror, missed)) && occursin("nearly cancel", sprint(showerror, missed))
+        @test occursin("turn metal_verified_solve off", sprint(showerror, missed)) && !occursin("triangles", sprint(showerror, missed))
         @test occursin("velocities contain NaN", sprint(showerror, failure(report, ComplexF64[NaN 0 0; 1 0 0])))
     end
 
@@ -94,6 +97,54 @@ using .BeatEngineCore
         x, report = core.beat_solve_verified_system(A, b; frequency=1, limit=limit)
         @test report.verification.corrections + report.verification.rounding_stages >= 1
         @test all(independent(A, b, x) .< limit)
+    end
+
+    @testset "a pressure too large for Float32 is refined in Float64" begin
+        # A resonance: along v the answer is 1 / gap times the right-hand side.
+        n, gap = 400, 1e-3
+        A, v = nearly_singular(n, gap), normalize(ComplexF64[complex(cos(0.3j), sin(0.3j)) for j in 1:n])
+        away = ComplexF64.(wave(n, 1))
+        away -= v * (v' * away)
+        b = ComplexF32.(hcat(away, v .+ 0.1 .* away, zeros(n)))
+        exact = ComplexF64.(A) \ ComplexF64.(b)
+        # Not even the exact answer passes once it is rounded to Float32.
+        @test independent(A, b[:, 2:2], ComplexF32.(exact[:, 2:2]))[1] > 1e-5
+        x, report = core.beat_solve_verified_system(A, b; frequency=1)
+        checked = report.verification
+        @test eltype(x) === ComplexF64
+        @test 1 <= checked.float64_steps <= core.BEAT_VERIFIED_FLOAT64_STEPS
+        @test checked.returned_residuals[1:2] ≈ independent(A, b[:, 1:2], x) rtol = 1e-3
+        @test checked.returned_residuals[2] < 1e-7
+        @test norm(x[:, 2] - exact[:, 2]) < 1e-5 * norm(exact[:, 2])
+        @test checked.float32_copy_residuals[1:2] ≈ independent(A, b[:, 1:2], ComplexF32.(x)) rtol = 1e-6
+        @test checked.float32_copy_residuals[2] > 1e-5
+        # The drives that passed keep their Float32 values.
+        plain, _ = core.beat_solve_dense_system(A, b; method=:lu)
+        @test x[:, 1] == plain[:, 1] && all(iszero, x[:, 3])
+        diagnostics = core.beat_verified_solve_diagnostics(report)
+        @test diagnostics["float64_steps"] == checked.float64_steps
+        @test diagnostics["float32_copy_relative_residuals"] == checked.float32_copy_residuals
+        # Combined drives are checked on the same Float64 vector.
+        weights = ComplexF64[1 0; 0.5im 1; 0 0]
+        combined = [norm(ComplexF64.(b) * w - ComplexF64.(A) * (x * w)) / norm(ComplexF64.(b) * w) for w in eachcol(weights)]
+        @test core.beat_verified_combined_residuals(report, weights) ≈ combined rtol = 1e-3
+    end
+
+    @testset "an ill-conditioned system is still refused" begin
+        for gap in (1e-8, 0.0)
+            A = nearly_singular(400, gap)
+            failure = try core.beat_solve_verified_system(A, wave(400, 2); frequency=9); nothing catch exception; exception end
+            @test failure isa core.BeatVerifiedSolveError
+            @test cond(ComplexF64.(A)) > 1e7 && any(>(1e-5), failure.relative_residuals)
+        end
+    end
+
+    @testset "a worse or invalid correction is dropped per drive" begin
+        x, defect, residuals = zeros(ComplexF32, 2, 3), zeros(ComplexF64, 2, 3), [2e-5, 2e-5, 2e-5]
+        trial, trial_defect = ones(ComplexF32, 2, 3), ones(ComplexF64, 2, 3)
+        @test core._verified_keep_better!(x, defect, residuals, trial, trial_defect, [1e-5, 3e-5, NaN])
+        @test x == defect == [1 0 0; 1 0 0] && residuals == [1e-5, 2e-5, 2e-5]
+        @test !core._verified_keep_better!(x, defect, residuals, trial, trial_defect, [1e-5, 3e-5, NaN])
     end
 
     @testset "rounding adjustment" begin
@@ -117,11 +168,13 @@ using .BeatEngineCore
 
     @testset "failures are errors that say what to do" begin
         A, b = nearly_singular(60, 0.3), wave(60, 2)
+        # The limit below is smaller than the rounding of the Float64 product itself.
         failure(f) = try f(); nothing catch exception; exception end
-        missed = failure(() -> core.beat_solve_verified_system(A, b; frequency=123.5, limit=1e-12))
+        missed = failure(() -> core.beat_solve_verified_system(A, b; frequency=123.5, limit=1e-17))
         @test missed isa core.BeatVerifiedSolveError
         text = sprint(showerror, missed)
-        @test occursin("123.5 Hz", text) && occursin("limit 1.0e-12", text) && occursin("float64", text)
+        @test occursin("123.5 Hz", text) && occursin("limit 1.0e-17", text) && occursin("float64", text)
+        @test occursin("turn metal_verified_solve off", text) && occursin("triangles", text)
         @test length(missed.relative_residuals) == 2
         for bad in (NaN32, Inf32), target in (:matrix, :rhs)
             A2, b2 = copy(A), copy(b)

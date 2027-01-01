@@ -1036,9 +1036,9 @@ function checked_quantity_wire(frequency_hz::Real, output, values, arguments...;
     all(isfinite, values) && return quantity_wire(output, values, arguments...; keywords...)
     quantity = String(output["quantity"])
     throw(BeatEngineCore.BeatVerifiedSolveError(Float64(frequency_hz),
-        "$quantity (output $(repr(String(output["id"])))) contains NaN or infinite values." *
-        (quantity == "exterior_pressure" ? " Check that no observation point lies on the surface or extremely far away." : ""),
-        Float64[], NaN))
+        "$quantity (output $(repr(String(output["id"])))) contains NaN or infinite values.", Float64[], NaN,
+        quantity == "exterior_pressure" ? "Check that no observation point lies on the surface or extremely far away." :
+            "To get a result, $(BeatEngineCore._VERIFIED_CPU_ADVICE)"))
 end
 
 # The requested BEM formulation and the shift of k that only complex_k uses.
