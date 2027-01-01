@@ -69,6 +69,18 @@ function metal_host_signatures()
     add(core.metal_sweep_assembly_lookahead, (Int, Int, Int, Type{Float32}))
     add(core.take_sweep_assembly!, (core.SweepAssemblyPipeline, Int))
     add(solve_exterior_direct_metal_system, (system,))
+    # The opt-in verified solve. Its dense part runs in `precompile_verified_solve_workload`.
+    add(solve_exterior_direct_metal_system, (system,); sweep_state=Nothing, frequency=Float32, verified=Bool)
+    add(core.solve_metal_burton_miller_system_verified, (system,); frequency=Float32)
+    tile_scratch = private(NTuple{4,VecElement{Float32}}, 1)
+    add(core._metal_reciprocal_tile_size, (regular, Int, Nothing, Nothing))
+    add(core._metal_reciprocal_tables_for, (regular, Int))
+    add(core._metal_tile_kernels_for, (Metal.MTL.MTLDevice,))
+    add(core._take_metal_reciprocal_scratch!, (core.MetalReciprocalTables,))
+    add(core._return_metal_reciprocal_scratch!, (core.MetalReciprocalTables, tile_scratch))
+    add(core._launch_metal_reciprocal_tiles!,
+        (shared(ComplexF32, 2), private(ComplexF32, 3), private(ComplexF32, 2), Matrix{ComplexF32},
+         regular, Float32, Vector{Any}, core.MetalReciprocalTables, tile_scratch))
     add(core.metal_host_burton_miller_system, (system,))
     add(core.solve_metal_burton_miller_system_with_report, (system,))
     add(core.release_metal_burton_miller_system!, (system,))
@@ -115,6 +127,28 @@ function metal_host_signatures()
     end
     append!(signatures, metal_coupled_host_signatures())
     return signatures
+end
+
+# Run the verified solve's host work on a small system: an accepted answer, a zero drive, and
+# a limit no Float32 answer can meet, which takes the corrections and the error message. The
+# last digits are adjusted only near the limit, so that step is called directly.
+function precompile_verified_solve_workload()
+    core = BeatEngineCore
+    n = 300
+    A = ComplexF32[(i == j) + complex(sin(0.3f0 * i * j), cos(0.7f0 * i + j)) / 4n for i in 1:n, j in 1:n]
+    b = ComplexF32[drive == 2 ? 0 : complex(sin(0.2f0i), cos(0.4f0i)) for i in 1:n, drive in 1:2]
+    pressure, report = core.beat_solve_verified_system(A, b; frequency=1f3)
+    core.beat_dense_solve_diagnostics(report)
+    core.beat_verified_solve_diagnostics(report)
+    defect, residuals = core.beat_verified_residual(A, b, pressure)
+    core._verified_adjust_rounding!(A, b, pressure, defect, residuals, residuals[1])
+    try
+        core.beat_solve_verified_system(A, b; frequency=1f3, limit=1e-30)
+    catch exception
+        exception isa core.BeatVerifiedSolveError || rethrow()
+        sprint(showerror, exception)
+    end
+    return nothing
 end
 
 function precompile_metal_host_signatures()

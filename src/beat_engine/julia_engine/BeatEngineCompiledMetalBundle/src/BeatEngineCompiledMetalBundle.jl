@@ -154,6 +154,11 @@ function precompile_workload()
     precompile_coupled_workload(; tiny=true, mumps=false, defaults=:cpu, radiation=true)
     # The static near correction's coupled plan and checks.
     precompile_coupled_workload(; tiny=true, mumps=false, defaults=:cpu, near=true)
+    try
+        precompile_verified_solve_workload()
+    catch exception
+        @warn "BEAT compiled verified-solve workload failed" exception=(exception, catch_backtrace())
+    end
     precompile_worker_startup()
     precompile(run_worker, ())
     precompile_metal_host_signatures()
