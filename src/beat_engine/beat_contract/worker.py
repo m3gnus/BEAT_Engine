@@ -64,15 +64,17 @@ def validate_worker_ready(info: dict) -> None:
                 and all(isinstance(profile, str) and bool(profile.strip()) for profile in profiles),
                 f"invalid {name} capabilities; expected a list of non-empty strings.",
             )
-    if "exterior_bem_options" in info:
-        supported = info["exterior_bem_options"]
+    for capability in ("exterior_bem_options", "coupled_bem_options"):
+        if capability not in info:
+            continue
+        supported = info[capability]
         _require(
             isinstance(supported, dict)
             and all(
                 isinstance(names, list) and all(isinstance(name, str) and bool(name.strip()) for name in names)
                 for names in supported.values()
             ),
-            "invalid exterior_bem_options capabilities; expected lists of non-empty strings per backend.",
+            f"invalid {capability} capabilities; expected lists of non-empty strings per backend.",
         )
     for name in ("fem_wall_loss_models", "fem_wall_loss_scopes"):
         if name in info:
@@ -180,7 +182,8 @@ def negotiate_submission(info: dict, request: dict, operation: str) -> dict:
                 )
         # An older worker would ignore these and solve a different problem.
         backend = str(options.get("bem_backend", "cpu")).lower()
-        supported = info.get("exterior_bem_options", {}).get(backend, [])
+        capability = "coupled_bem_options" if kind == "coupled_fem_bem_lem" else "exterior_bem_options"
+        supported = info.get(capability, {}).get(backend, [])
         for name in exterior_bem_options(options):
             _require(name in supported, f"solver option {name!r} is unavailable on {backend}; update BEAT Engine.")
         if "cancel_path" in request:

@@ -175,6 +175,8 @@ function metal_coupled_types(; radiation_replay::Bool=false)
         coupled=Nothing,
         factorization=cc.RefinedDenseLU,
         formulation=Symbol,
+        bem_formulation=Symbol,
+        complex_k_shift=Nothing,
         regular_quadrature_order=Int,
         condensation=condensation,
         fem_range=UnitRange{Int},
@@ -337,7 +339,8 @@ function metal_coupled_host_signatures(types)
         transducers=Vector{coupled.ElectrodynamicTransducer{Float32}},
         transducer_operators=types.transducer_operators,
         prescribed_bem_normal_velocity=SparseMatrixCSC{Float32,Int},
-        allow_transducer_condensation=Bool, cpu_regular_kernel=Symbol, bem_operators=Nothing)
+        allow_transducer_condensation=Bool, cpu_regular_kernel=Symbol,
+        bem_formulation=Symbol, complex_k_shift=Float64, bem_operators=Nothing)
     # `bem_operators=Nothing` is every frequency the coupled sweep pipeline has not
     # started on (at least the first two of a sweep). Pipelined frequencies pass the
     # driver's producer closure and compile that call on the first one; not covered.
@@ -365,11 +368,12 @@ function metal_coupled_host_signatures(types)
     add(cc._condensed_bem_assembly_plan, (types.cache, types.prepared, Type{Float32}, Int))
     for identity in (types.combined_identity, Nothing)
         add(cc._assemble_condensed_bem_operators, (core.BoundaryMesh{Float32}, types.prepared, Float32, Int);
-            combined_identity=identity, cpu_regular_kernel=Symbol)
+            combined_identity=identity, cpu_regular_kernel=Symbol, bem_formulation=Symbol, complex_k_shift=Float64)
     end
     add(cc._combine_condensed_bem_operators!, (types.combined_operators, types.prepared, Float32))
     add(cc.assemble_condensed_bem_operators, (core.BoundaryMesh{Float32}, types.cache, Float32, Float32);
-        regular_quadrature_order=Int, singular_order=Int, cpu_regular_kernel=Symbol)
+        regular_quadrature_order=Int, singular_order=Int, cpu_regular_kernel=Symbol,
+        bem_formulation=Symbol, complex_k_shift=Float64)
     add(core.assemble_coupled_burton_miller_metal, (core.BoundaryMesh{Float32}, types.prepared, Float32);
         identity_cache=types.combined_identity)
     add(core.metal_host_coupled_burton_miller, (types.combined_device,))

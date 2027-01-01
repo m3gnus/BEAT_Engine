@@ -206,6 +206,56 @@ def test_coupled_exterior_axial_source_requires_worker_capability(ready, payload
     assert negotiate_submission(ready, payload, "solve")["result_schema_version"] == 2
 
 
+def coupled_with(payload, **options):
+    system = payload["compiled_system"]
+    interior = copy.deepcopy(system["regions"][0])
+    interior.update(id="region:interior", kind="bounded_air")
+    system["regions"].append(interior)
+    payload["solver_options"].update(options)
+    return payload
+
+
+@pytest.mark.parametrize(
+    "options", [{"formulation": "standard"}, {"formulation": "complex_k", "complex_k_shift": 0.01}]
+)
+def test_coupled_formulation_requires_its_own_worker_capability(ready, payload, options):
+    default = coupled_with(copy.deepcopy(payload), formulation="burton_miller")
+    coupled_with(payload, **options)
+    negotiate_submission(ready, payload, "solve")
+    ready["backends"]["cuda"] = {"available": True}
+    cuda = copy.deepcopy(payload)
+    cuda["solver_options"].update(bem_backend="cuda", precision="float32")
+    with pytest.raises(WorkerCompatibilityError, match="'formulation' is unavailable on cuda"):
+        negotiate_submission(ready, cuda, "solve")
+    # A worker that only changes exterior systems would solve Burton-Miller.
+    ready.pop("coupled_bem_options")
+    with pytest.raises(WorkerCompatibilityError, match="'formulation' is unavailable on cpu"):
+        negotiate_submission(ready, payload, "solve")
+    negotiate_submission(ready, default, "solve")
+
+
+@pytest.mark.parametrize(
+    "options", [{"boundary_admittance": {"boundary:wall": 1.0}}, {"infinite_baffle_boundary_id": "boundary:wall"}]
+)
+def test_other_boundary_options_still_require_an_exterior_system(ready, payload, options):
+    with pytest.raises(ValueError, match="requires an exterior system"):
+        negotiate_submission(ready, coupled_with(payload, formulation="standard", **options), "solve")
+
+
+def test_interior_systems_have_no_formulation_to_choose(ready, payload):
+    payload["compiled_system"]["regions"][0]["kind"] = "bounded_air"
+    payload["solver_options"]["formulation"] = "standard"
+    with pytest.raises(ValueError, match="formulation requires an exterior system"):
+        negotiate_submission(ready, payload, "solve")
+
+
+@pytest.mark.parametrize("damage", [[], {"cpu": "formulation"}, {"cpu": [1]}])
+def test_rejects_malformed_coupled_bem_options(ready, damage):
+    ready["coupled_bem_options"] = damage
+    with pytest.raises(WorkerCompatibilityError, match="invalid coupled_bem_options"):
+        validate_worker_ready(ready)
+
+
 @pytest.mark.parametrize("version", [None, True, 1.0, 2, "1"])
 def test_rejects_incompatible_protocol_versions(ready, version):
     ready["protocol"]["version"] = version

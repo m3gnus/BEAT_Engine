@@ -142,6 +142,8 @@ def _component_support(system: dict) -> None:
 
 
 EXTERIOR_FORMULATIONS = ("burton_miller", "standard", "complex_k")
+# The `exterior_bem_options` a coupled FEM-BEM system can also use.
+COUPLED_BEM_OPTIONS = ("formulation",)
 
 
 def exterior_bem_options(options: dict) -> list[str]:
@@ -177,8 +179,12 @@ def _exterior_bem_options(request: dict) -> None:
     names = exterior_bem_options(options)
     if not names:
         return
-    if any(region["kind"] == "bounded_air" for region in system["regions"]):
-        _fail(f"{path}.{names[0]}", f"{names[0]} requires an exterior system")
+    kinds = {region["kind"] for region in system["regions"]}
+    if "bounded_air" in kinds:
+        allowed = COUPLED_BEM_OPTIONS if "unbounded_air" in kinds else ()
+        for name in names:
+            if name not in allowed:
+                _fail(f"{path}.{name}", f"{name} requires an exterior system")
     boundaries = {boundary["id"]: boundary for boundary in system["boundaries"]}
     sources = {boundary_id for component in system["components"] for boundary_id in component["boundary_ids"]}
     admittance = options.get("boundary_admittance") or {}

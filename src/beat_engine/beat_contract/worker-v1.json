@@ -53,6 +53,11 @@
       "x_ground"
     ]
   },
+  "coupled_bem_options": {
+    "cpu": [
+      "formulation"
+    ]
+  },
   "coupled_exterior_source_profiles": [
     "uniform_normal",
     "rigid_translation"

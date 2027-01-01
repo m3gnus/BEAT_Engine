@@ -127,7 +127,7 @@ function exterior_option_run(bundle, request)
         flush(output)
         seekstart(output)
         events = bundle.JSON.parse.(readlines(output))
-        result = only(event["result"] for event in events if event["type"] == "result")
+        result = last([event["result"] for event in events if event["type"] == "result"])
         values = Dict(q["id"] => q["values"] for q in result["quantities"])
         return result["diagnostics"], values
     end
@@ -191,5 +191,51 @@ end
         @test_throws ErrorException run("formulation" => "chief")
         @test_throws ErrorException run("infinite_baffle_boundary_id" => "boundary:source")
     end
+end
+
+@testset "coupled formulation reaches the solve" begin
+    bundle = RefinementBundle
+    base = bundle.JSON.parse(bundle.JSON.json(bundle.coupled_workload_request(; tiny=true)))
+    base["frequencies_hz"] = [500.0]
+    function run(options...; edit=identity)
+        request = deepcopy(base)
+        merge!(request["solver_options"], Dict{String,Any}(options...))
+        edit(request)
+        return exterior_option_run(bundle, request)
+    end
+    plain, reference = run()
+    @test plain["bem_formulation"] == "burton_miller" && plain["complex_k_shift"] === nothing
+    for condensed in (true, false), formulation in ("standard", "complex_k")
+        diagnostics, values = run("formulation" => formulation, "static_condensation" => condensed)
+        @test diagnostics["formulation"] == (condensed ? "fem_interface_condensed" : "monolithic")
+        @test diagnostics["bem_formulation"] == formulation
+        @test diagnostics["complex_k_shift"] == (formulation == "complex_k" ? 0.005 : nothing)
+        @test values["ui:exterior-pressure"] != reference["ui:exterior-pressure"]
+    end
+    shifted, values = run("formulation" => "complex_k", "complex_k_shift" => 0.05)
+    @test shifted["complex_k_shift"] == 0.05
+    @test values != run("formulation" => "complex_k")[2]
+    @test run("formulation" => "burton_miller")[2] == reference
+    # A sweep that assembles the exterior half ahead solves the same equation.
+    sweep(pipeline) = withenv("BLAB_COUPLED_SWEEP_PIPELINE" => pipeline) do
+        run("formulation" => "complex_k", "complex_k_shift" => 0.05; edit=function (request)
+            request["frequencies_hz"] = [500.0, 550.0, 600.0, 650.0, 700.0]
+        end)
+    end
+    (ahead, ahead_values), (_, in_turn_values) = sweep("on"), sweep("off")
+    @test ahead["coupled_sweep_pipeline"] === (Threads.nthreads() > 1)
+    @test ahead_values == in_turn_values
+    @test_throws "complex_k formulation" run("complex_k_shift" => 0.02)
+    @test_throws "must be one of" run("formulation" => "chief")
+    @test_throws "CPU backend" run("formulation" => "standard", "bem_backend" => "metal")
+    @test_throws "exterior system" run("formulation" => "standard", "symmetry" => "x_ground")
+    # Without an exterior region there is no boundary equation to choose.
+    @test_throws "requires an exterior region" run("formulation" => "standard"; edit=function (request)
+        system = request["compiled_system"]
+        filter!(region -> region["kind"] == "bounded_air", system["regions"])
+        filter!(boundary -> boundary["region_id"] == "region:interior", system["boundaries"])
+        filter!(mesh -> mesh["purpose"] == "fem_volume", system["meshes"])
+        empty!(system["interfaces"])
+    end)
 end
 end

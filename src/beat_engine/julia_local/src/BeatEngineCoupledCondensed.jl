@@ -1814,17 +1814,24 @@ function _condensed_bem_assembly_plan(condensed_cache, prepared, ::Type{T}, quad
 end
 
 """
-    _assemble_condensed_bem_operators(bem_mesh, prepared, wavenumber, singular_order; combined_identity=nothing, cpu_regular_kernel=:scalar)
+    _assemble_condensed_bem_operators(bem_mesh, prepared, wavenumber, singular_order; combined_identity=nothing, cpu_regular_kernel=:scalar, ...)
 
 The BEM stage of one condensed frequency: the four regular Galerkin operators as host matrices.
 Metal assembles them on the GPU. The CPU uses this solver's own fork of the scalar assembly, or the
 shared vectorised one when the caller passes `cpu_regular_kernel=:simd`, as the driver does.
 With a `combined_identity` (`_condensed_bem_assembly_plan`), Metal instead assembles the
 Burton-Miller A and C directly, returned as `(combined=...,)` device storage.
+The other formulations (CPU only) come back as `(pressure_equation=...,)`.
 """
 function _assemble_condensed_bem_operators(
     bem_mesh, prepared, wavenumber, singular_order::Int; combined_identity=nothing, cpu_regular_kernel::Symbol=:scalar,
+    bem_formulation::Symbol=:burton_miller, complex_k_shift::Real=BeatEngineCore.BEAT_CPU_COMPLEX_K_SHIFT,
 )
+    BeatEngineCore.beat_coupled_formulation(bem_formulation, prepared.bem_backend) === :burton_miller ||
+        return (pressure_equation=BeatEngineCore.assemble_coupled_pressure_equation_cpu(
+            bem_mesh, prepared, wavenumber, singular_order;
+            formulation=bem_formulation, complex_k_shift, regular_kernel=cpu_regular_kernel,
+        ),)
     isnothing(combined_identity) || return (combined=BeatEngineCore.assemble_coupled_burton_miller_metal(
         bem_mesh, prepared, wavenumber; identity_cache=combined_identity,
     ),)
@@ -1885,8 +1892,13 @@ end
 
 The Burton-Miller combination of one frequency's four operators and the interface coupling block
 `-C Q`, as fresh host arrays. Frees the operators' Metal buffers: nothing reads them afterwards.
+A `pressure_equation` is combined already and only needs its coupling block.
 """
 function _combine_condensed_bem_operators!(operators, prepared, wavenumber)
+    if hasproperty(operators, :pressure_equation)
+        (; lhs, rhs_operator) = operators.pressure_equation
+        return lhs, rhs_operator, -(rhs_operator * Complex{typeof(wavenumber)}.(prepared.interface_operators.bem_flux))
+    end
     if hasproperty(operators, :combined)
         # A = 0.5Mpp - D + alpha H and C = S + alpha (adjD + 0.5Mpq); the operator path's
         # right-hand-side operator is -C. Owned host copies, then the device storage is freed.
@@ -1932,6 +1944,8 @@ function assemble_condensed_bem_operators(
     regular_quadrature_order::Union{Nothing,Int}=nothing,
     singular_order::Int=2,
     cpu_regular_kernel::Symbol=:scalar,
+    bem_formulation::Symbol=:burton_miller,
+    complex_k_shift::Real=BeatEngineCore.BEAT_CPU_COMPLEX_K_SHIFT,
 ) where {T<:AbstractFloat}
     started = time_ns()
     order = isnothing(regular_quadrature_order) ? cache.base_quadrature_order : regular_quadrature_order
@@ -1944,6 +1958,7 @@ function assemble_condensed_bem_operators(
     _, combined_identity = _condensed_bem_assembly_plan(cache, prepared, T, order)
     operators = _assemble_condensed_bem_operators(
         bem_mesh, prepared, wavenumber, singular_order; combined_identity=combined_identity, cpu_regular_kernel=cpu_regular_kernel,
+        bem_formulation, complex_k_shift,
     )
     bem_lhs, bem_rhs_operator, bem_interface_block = _combine_condensed_bem_operators!(operators, prepared, wavenumber)
     return (
@@ -1951,6 +1966,9 @@ function assemble_condensed_bem_operators(
         bem_rhs_operator=bem_rhs_operator,
         bem_interface_block=bem_interface_block,
         wavenumber=wavenumber,
+        bem_formulation=bem_formulation,
+        complex_k_shift=bem_formulation === :complex_k ? complex_k_shift : nothing,
+        phasor_convention=BeatEngineCore.phasor_convention(),
         assembly_s=(time_ns() - started) / 1.0e9,
     )
 end
@@ -1968,6 +1986,10 @@ always produces the `:fem_interface_condensed` formulation and never the monolit
 
 `cache` is a `prepare_condensed_coupled_cache` result. `regular_quadrature_order` selects which of its
 bundles to assemble with, defaulting to the cache's base order.
+
+`bem_formulation` is `:burton_miller` (default), `:standard` or `:complex_k`, the last two on the CPU
+only. `complex_k_shift` damps the boundary integral kernels alone: the FEM block, the interface
+conditions, the source scaling and the returned `wavenumber` keep the real k.
 """
 function build_condensed_coupled_system(
     fem_mesh::VolumeMesh{T},
@@ -1995,6 +2017,8 @@ function build_condensed_coupled_system(
     allow_transducer_condensation::Bool=true,
     # Read by the CPU branch only; an accelerator BEM stage ignores it.
     cpu_regular_kernel::Symbol=:scalar,
+    bem_formulation::Symbol=:burton_miller,
+    complex_k_shift::Real=BeatEngineCore.BEAT_CPU_COMPLEX_K_SHIFT,
     bem_operators=nothing,
 ) where {T<:AbstractFloat}
     # `relative_residual` needs the monolithic coupled matrix, which this formulation never
@@ -2021,6 +2045,7 @@ function build_condensed_coupled_system(
                   (isnothing(cache) ? :cpu : cache.base.bem_backend) : bem_backend
     bem_backend in (:cpu, :metal) ||
         error("Condensed coupled BEM backend must be :cpu or :metal; got $bem_backend.")
+    bem_formulation = BeatEngineCore.beat_coupled_formulation(bem_formulation, bem_backend)
     !isnothing(cache) && cache.base.bem_backend != bem_backend &&
         error("Condensed coupled cache backend does not match the requested BEM backend.")
     optimization_fallbacks = String[]
@@ -2235,6 +2260,7 @@ function build_condensed_coupled_system(
         operators = if isnothing(bem_operators)
             _assemble_condensed_bem_operators(
                 bem_mesh, prepared, wavenumber, singular_order; combined_identity=combined_identity, cpu_regular_kernel=cpu_regular_kernel,
+                bem_formulation, complex_k_shift,
             )
         else
             # Assembled and combined ahead by the sweep pipeline (`assemble_condensed_bem_operators`);
@@ -2243,6 +2269,12 @@ function build_condensed_coupled_system(
             prefetched.wavenumber == wavenumber || error(
                 "Coupled sweep pipeline delivered BEM operators for k=$(prefetched.wavenumber) where " *
                 "k=$(wavenumber) was needed.",
+            )
+            delivered = (prefetched.bem_formulation, prefetched.complex_k_shift, prefetched.phasor_convention)
+            needed = (bem_formulation, bem_formulation === :complex_k ? complex_k_shift : nothing,
+                      BeatEngineCore.phasor_convention())
+            delivered == needed || error(
+                "Coupled sweep pipeline delivered BEM operators for $delivered where $needed was needed.",
             )
             nothing
         end
@@ -2525,6 +2557,8 @@ function build_condensed_coupled_system(
         coupled=nothing,
         factorization=factorization,
         formulation=:fem_interface_condensed,
+        bem_formulation=bem_formulation,
+        complex_k_shift=bem_formulation === :complex_k ? complex_k_shift : nothing,
         # The order the assembly actually used, so diagnostics report what ran, not what was asked.
         regular_quadrature_order=selected_quadrature_order,
         condensation=condensation,

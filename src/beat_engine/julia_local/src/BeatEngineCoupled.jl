@@ -2256,8 +2256,12 @@ function build_coupled_system(
     coupled_bem_image_fusion::Bool=true,
     # Read by the CPU branch only.
     cpu_regular_kernel::Symbol=:scalar,
+    # See `build_condensed_coupled_system`.
+    bem_formulation::Symbol=:burton_miller,
+    complex_k_shift::Real=BeatEngineCore.BEAT_CPU_COMPLEX_K_SHIFT,
     coupled_bem_max_registers::Int=0,
 ) where {T<:AbstractFloat}
+    bem_formulation = BeatEngineCore.beat_coupled_formulation(bem_formulation, bem_backend)
     assembly_mode = resolve_coupled_bem_assembly(coupled_bem_assembly, bem_backend, validation_diagnostics)
     (coupled_bem_max_registers == 0 || 32 <= coupled_bem_max_registers <= 255) ||
         error("coupled_bem_max_registers must be 0 (compiler default) or 32 through 255.")
@@ -2358,7 +2362,10 @@ function build_coupled_system(
     fuse_images = assembly_mode == :combined && coupled_bem_image_fusion &&
         length(BeatEngineCore.symmetry_image_transforms(prepared.symmetry_mode)) > 1
     image_max_registers = fuse_images ? coupled_bem_max_registers : 0
-    operators = assembly_mode == :combined ? BeatEngineCore.assemble_coupled_burton_miller_cuda(
+    operators = bem_formulation !== :burton_miller ? BeatEngineCore.assemble_coupled_pressure_equation_cpu(
+        bem_mesh, prepared, wavenumber, singular_order;
+        formulation=bem_formulation, complex_k_shift, regular_kernel=cpu_regular_kernel,
+    ) : assembly_mode == :combined ? BeatEngineCore.assemble_coupled_burton_miller_cuda(
         bem_mesh, prepared, wavenumber; fused=fuse_images, max_registers=image_max_registers,
     ) : assemble_regular_galerkin_operators(
         bem_mesh,
@@ -2437,7 +2444,7 @@ function build_coupled_system(
                 accelerator.unsafe_free!(device_bem_prescribed_neumann)
         end
     else
-        bem_lhs, bem_rhs_operator = burton_miller_neumann_matrices(
+        bem_lhs, bem_rhs_operator = bem_formulation !== :burton_miller ? operators : burton_miller_neumann_matrices(
             operators,
             prepared.identity_p1_p1,
             prepared.identity_p1_dp0,
@@ -2747,6 +2754,8 @@ function build_coupled_system(
         coupled=validation_diagnostics ? coupled : nothing,
         factorization=factorization,
         formulation=formulation,
+        bem_formulation=bem_formulation,
+        complex_k_shift=bem_formulation === :complex_k ? complex_k_shift : nothing,
         condensation=condensation,
         condensation_timings=isnothing(condensation) ? nothing : condensation.timings,
         transducer_condensation=transducer_condensation,
