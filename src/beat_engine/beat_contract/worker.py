@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from . import SYSTEM_RESULT_VERSION, SYSTEM_SOLVE_REQUEST_VERSION, exterior_bem_options, validate_solve_request
+from . import (
+    SYSTEM_RESULT_VERSION,
+    SYSTEM_SOLVE_REQUEST_VERSION,
+    exterior_bem_options,
+    exterior_transducer_options,
+    validate_solve_request,
+)
 
 WORKER_PROTOCOL_VERSION = 1
 FIELD_ARRAY_VERSION = 1
@@ -64,15 +70,15 @@ def validate_worker_ready(info: dict) -> None:
                 and all(isinstance(profile, str) and bool(profile.strip()) for profile in profiles),
                 f"invalid {name} capabilities; expected a list of non-empty strings.",
             )
-    if "exterior_bem_options" in info:
-        supported = info["exterior_bem_options"]
+    for field in ("exterior_bem_options", "exterior_transducer_options"):
+        supported = info.get(field, {})
         _require(
             isinstance(supported, dict)
             and all(
                 isinstance(names, list) and all(isinstance(name, str) and bool(name.strip()) for name in names)
                 for names in supported.values()
             ),
-            "invalid exterior_bem_options capabilities; expected lists of non-empty strings per backend.",
+            f"invalid {field} capabilities; expected lists of non-empty strings per backend.",
         )
     for name in ("fem_wall_loss_models", "fem_wall_loss_scopes"):
         if name in info:
@@ -207,6 +213,12 @@ def negotiate_submission(info: dict, request: dict, operation: str) -> dict:
                 scheme in info.get("near_correction_schemes", {}).get(bem_backend, []),
                 f"near-correction scheme {scheme!r} is unavailable on {bem_backend!r}; choose a backend that "
                 "advertises it, turn the near correction off, or update BEAT Engine.",
+            )
+        supported = info.get("exterior_transducer_options", {}).get(backend, [])
+        for name in exterior_transducer_options(request):
+            _require(
+                name in supported,
+                f"solver option {name!r} with electrodynamic_transducer is unavailable on {backend}; update BEAT Engine.",
             )
         if "cancel_path" in request:
             _require(info.get("cancellation") == "marker_file", "marker-file cancellation is unavailable.")

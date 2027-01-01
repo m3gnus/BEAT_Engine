@@ -1067,8 +1067,8 @@ function exterior_boundary_options(options, components, tag_by_id, mesh, symmetr
     end
     mouth = get(options, "infinite_baffle_boundary_id", nothing)
     mouth === nothing && return (admittance=admittance, aperture=nothing, baffle=nothing)
-    any(component["kind"] == "electrodynamic_transducer" for component in components) &&
-        error("An infinite baffle cannot yet be combined with electrodynamic_transducers.")
+    String(mouth) in sources && error("The baffle aperture $(repr(mouth)) cannot also be a source.")
+    entries !== nothing && haskey(entries, mouth) && error("The baffle aperture $(repr(mouth)) cannot also be an absorbing wall.")
     aperture = findall(==(tag_of(mouth)), mesh.physical_tags)
     return (admittance=admittance, aperture=aperture, baffle=validate_baffle_aperture(mesh, aperture, symmetry_mode))
 end
@@ -1212,9 +1212,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     near_options === nothing || BeatEngineCore.require_near_correction_static_backend(backend)
     assembly_mode = direct_cpu_assembly || direct_cuda_assembly || direct_metal_assembly ? "direct_system" : "operator_matrices"
     symmetry_mode = BeatEngineCore.normalized_symmetry_mode(get(options, "symmetry", "off"))
-    symmetry_mode === :x_ground && (backend != :cpu || has_transducers) && error(
-        "x_ground symmetry needs the CPU backend and prescribed-velocity sources.",
-    )
+    symmetry_mode === :x_ground && backend != :cpu && error("x_ground symmetry needs the CPU backend.")
     sound_speed = FloatType(unbounded_region["sound_speed_m_per_s"])
     density = FloatType(unbounded_region["density_kg_per_m3"])
     sound_speed > zero(FloatType) && density > zero(FloatType) || error(
@@ -1233,10 +1231,12 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
         mesh, symmetry_mode;
         min_clearance_m=Float64(get(options, "ground_plane_min_clearance_m", 0.0)),
     )
+    boundary_options = exterior_boundary_options(
+        options, components, bem_domain.boundary_tag_by_id, mesh, symmetry_mode, FloatType)
     excitation_port_ids = String.(request["excitation_port_ids"])
     lumped = has_transducers ? exterior_motion_basis(
         system, excitation_port_ids, boundaries, bem_domain, mesh, unbounded_region, symmetry_mode,
-        symmetry_tolerance=symmetry_tolerance,
+        symmetry_tolerance=symmetry_tolerance, aperture=boundary_options.aperture,
     ) : nothing
     excitations = has_transducers ? lumped.basis : exterior_excitations(
         excitation_port_ids,
@@ -1247,8 +1247,6 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
         symmetry_mode,
         FloatType,
     )
-    boundary_options = exterior_boundary_options(
-        options, components, bem_domain.boundary_tag_by_id, mesh, symmetry_mode, FloatType)
     boundary_options.admittance === nothing && boundary_options.aperture === nothing || direct_cpu_assembly || error(
         "boundary_admittance and infinite_baffle_boundary_id need the CPU backend with direct_system assembly.",
     )
@@ -2355,11 +2353,7 @@ function electrodynamic_transducers_from_wire(
             error("fractional_symmetry_axes must not contain duplicates.")
         all(axis -> axis in ("x", "y"), fractional_symmetry_axes) ||
             error("fractional_symmetry_axes may contain only x and y.")
-        active_symmetry_axes = symmetry_mode == :x ?
-                               ["x"] :
-                               symmetry_mode == :xy ?
-                               ["x", "y"] :
-                               String[]
+        active_symmetry_axes = [("x", "y")[axis] for axis in BeatEngineCore.symmetry_active_axes(symmetry_mode)]
         all(axis -> axis in active_symmetry_axes, fractional_symmetry_axes) ||
             error("fractional_symmetry_axes must be active in the selected symmetry mode.")
         completion_factor == 2^length(fractional_symmetry_axes) || error(
@@ -2375,9 +2369,7 @@ function electrodynamic_transducers_from_wire(
         represented_images = completion_factor * orbit_count
         # Rigid-ground images alter only the exterior Green function. They do
         # not create another physical FEM volume or transducer.
-        expected_images = symmetry_mode == :ground ?
-                          1 :
-                          BeatEngineCore.symmetry_reduction_factor(symmetry_mode)
+        expected_images = BeatEngineCore.physical_copy_count(symmetry_mode)
         represented_images == expected_images || error(
             "Electrodynamic component $(repr(String(component["id"]))) represents " *
             "$represented_images symmetry images, but $(String(symmetry_mode)) symmetry " *

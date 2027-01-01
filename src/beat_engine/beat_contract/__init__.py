@@ -163,6 +163,23 @@ def exterior_bem_options(options: dict) -> list[str]:
     return names
 
 
+def exterior_transducer_options(request: dict) -> list[str]:
+    """The options in use that a worker must support together with exterior transducers.
+
+    Workers that do not list them refuse the combination.
+    """
+    system = request["compiled_system"]
+    if any(region["kind"] == "bounded_air" for region in system["regions"]) or not any(
+        component["kind"] == "electrodynamic_transducer" for component in system["components"]
+    ):
+        return []
+    return [
+        name
+        for name in exterior_bem_options(request["solver_options"])
+        if name in ("infinite_baffle_boundary_id", "x_ground")
+    ]
+
+
 def _real(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
@@ -209,8 +226,6 @@ def _exterior_bem_options(request: dict) -> None:
         _fail(f"{path}.infinite_baffle_boundary_id", "unknown boundary")
     if mouth in admittance or mouth in sources:
         _fail(f"{path}.infinite_baffle_boundary_id", "the baffle aperture cannot also be a source or an absorbing wall")
-    if any(component["kind"] == "electrodynamic_transducer" for component in system["components"]):
-        _fail(f"{path}.infinite_baffle_boundary_id", "electrodynamic_transducer does not support a baffle yet")
     if str(options.get("symmetry", "off")).strip().lower() in ("ground", "x_ground"):
         _fail(f"{path}.symmetry", "an infinite baffle cannot be combined with a ground plane")
 
@@ -246,10 +261,10 @@ def _impedance_outputs(request: dict) -> None:
                 "request.solver_options.bem_backend",
                 "exterior electrodynamic_transducers cannot use Metal: float64 BEM is unsupported; use CPU",
             )
-        if str(options.get("symmetry", "off")).strip().lower() not in ("off", "ground", "x", "xy"):
+        if str(options.get("symmetry", "off")).strip().lower() not in ("off", "ground", "x", "xy", "x_ground"):
             _fail(
                 "request.solver_options.symmetry",
-                "exterior electrodynamic_transducers support only off, ground, x and xy symmetry",
+                "exterior electrodynamic_transducers support only off, ground, x, xy and x_ground symmetry",
             )
     for output in request["outputs"]:
         if output["quantity"] == "radiation_impedance_matrix":

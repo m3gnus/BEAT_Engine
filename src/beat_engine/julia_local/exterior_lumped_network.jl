@@ -73,11 +73,22 @@ function exterior_impedance_matrix(mesh, pressures, excitations, components, tar
     return matrix, metadata
 end
 
-"""Exterior transducers currently require closed, consistently outward-wound solids."""
+# The ground's seams are not snapped. An image pair counts as touching when its
+# vertices are within 1e-8 m, so at this height a seam still meets its reflection.
+const GROUND_SEAM_TOLERANCE_M = 4e-9
+
+"""
+Exterior transducers currently require closed, consistently wound shells: solids
+wound outward, and the cavity that owns the `aperture` of an infinite baffle
+wound inward. Either way the normals point into the air.
+"""
 function validate_exterior_transducer_surface!(mesh, symmetry=:off;
-    tolerance=symmetry_plane_tolerance(mesh.vertices))
+    tolerance=symmetry_plane_tolerance(mesh.vertices), aperture=nothing)
     isempty(mesh.faces) && error("Exterior transducers require closed BEM surfaces.")
-    planes = symmetry == :x ? (1,) : symmetry == :xy ? (1,2) : symmetry == :ground ? (2,) : ()
+    planes = BeatEngineCore.symmetry_active_axes(symmetry)
+    BeatEngineCore.has_ground_plane(symmetry) && (planes = (planes...,2))
+    is_aperture = falses(length(mesh.faces))
+    aperture === nothing || (is_aperture[aperture] .= true)
     edge_faces = Dict{Tuple{Int,Int},Vector{Tuple{Int,Int}}}()
     for (index, (a,b,c)) in enumerate(mesh.faces)
         for axis in planes
@@ -93,10 +104,12 @@ function validate_exterior_transducer_surface!(mesh, symmetry=:off;
         # with the shared scale-dependent tolerance. Every other edge still
         # needs two opposite incidences; non-manifold edges fail.
         image_edge = length(entries) == 1 && any(planes) do axis
-            iszero(mesh.vertices[u][axis]) && iszero(mesh.vertices[v][axis])
+            limit = axis in BeatEngineCore.symmetry_active_axes(symmetry) ? 0.0 : GROUND_SEAM_TOLERANCE_M
+            abs(mesh.vertices[u][axis]) <= limit && abs(mesh.vertices[v][axis]) <= limit
         end
         image_edge || (length(entries) == 2 && entries[1][2] == -entries[2][2]) ||
-            error("Exterior transducers require closed BEM surfaces with consistent winding; open/two-sided diaphragms are unsupported.")
+            error("Exterior transducers require closed BEM surfaces with consistent winding; open/two-sided diaphragms are unsupported." *
+                (BeatEngineCore.has_ground_plane(symmetry) ? " A body standing on the ground needs its open edge at Y=0." : ""))
     end
     neighbours = [Int[] for _ in mesh.faces]
     for entries in values(edge_faces)
@@ -114,8 +127,10 @@ function validate_exterior_transducer_surface!(mesh, symmetry=:off;
         # about an origin in all those planes.
         origin = typeof(origin)(ntuple(i -> i in planes ? 0 : origin[i], 3))
         volume = 0.0
+        cavity = false
         while !isempty(stack)
             index = pop!(stack)
+            cavity |= is_aperture[index]
             a,b,c = mesh.faces[index]
             volume += dot(mesh.vertices[a]-origin,
                 cross(mesh.vertices[b]-origin, mesh.vertices[c]-origin)) / 6
@@ -125,23 +140,24 @@ function validate_exterior_transducer_surface!(mesh, symmetry=:off;
                 push!(stack,next)
             end
         end
-        volume > 0 || error("Exterior transducers require outward-wound closed BEM solids with positive volume.")
+        cavity && (volume = -volume)
+        volume > 0 || error(cavity ? "A baffled transducer requires its cavity wound inward." :
+            "Exterior transducers require outward-wound closed BEM solids with positive volume.")
     end
     return nothing
 end
 
 """All drivers first (compiled order), then requested ideal sources, once per component."""
 function exterior_motion_basis(system, requested_ports, boundaries, bem_domain, mesh, region, symmetry;
-    symmetry_tolerance=symmetry_plane_tolerance(mesh.vertices))
-    validate_exterior_transducer_surface!(mesh, symmetry; tolerance=symmetry_tolerance)
+    symmetry_tolerance=symmetry_plane_tolerance(mesh.vertices), aperture=nothing)
+    validate_exterior_transducer_surface!(mesh, symmetry; tolerance=symmetry_tolerance, aperture=aperture)
     # Float64 here preserves LEM parameters as well as BEM geometry. No FEM tags
     # are passed: the shared parser cannot resolve a boundary into another region.
     transducers, index_by_id = electrodynamic_transducers_from_wire(
         system["components"], boundaries, Dict{String,Int}(), bem_domain.boundary_tag_by_id,
         nothing, mesh, Float64, symmetry,
     )
-    planes = symmetry == :x ? (1,) : symmetry == :xy ? (1,2) : ()
-    for t in transducers, axis in planes
+    for t in transducers, axis in BeatEngineCore.symmetry_active_axes(symmetry)
         abs(t.motion_axis[axis]) <= 1e-8 || error("Exterior motion_axis must lie in every active symmetry plane.")
     end
     basis = NamedTuple[]
