@@ -910,7 +910,7 @@ function solve_request_impl(request)
     # correction on top of them would count those pairs twice.
     # Every path reports large panels; only CPU and Metal without near
     # corrections integrate them.
-    large_panel_mesh_rules = LargePanelRules(mesh, singular_order)
+    large_panel_mesh_rules = LargePanelRules(mesh, singular_order; backend=beat_backend)
     large_panel_unapplied = !(beat_backend in (:cpu, :metal)) ? LARGE_PANEL_UNSUPPORTED_BACKEND :
                             near_enabled ? LARGE_PANEL_NEAR_CORRECTION : ""
     large_panel_rules = isempty(large_panel_unapplied) ? large_panel_mesh_rules : nothing

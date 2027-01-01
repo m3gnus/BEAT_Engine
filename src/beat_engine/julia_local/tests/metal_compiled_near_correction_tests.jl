@@ -72,6 +72,26 @@ end
     @test change > 1e-2 && agreement < 1e-3
 end
 
+@testset "Metal requests use finer panel rules from k*h = 6, CPU requests from 4" begin
+    function request_at(kh, backend)
+        request = slab_request(; backend, near=false)
+        edge = maximum(Bundle.BeatEngineCore.LargePanelRules(slab_mesh(n=6, g=0.002)).max_edges)
+        sound_speed = only(request["compiled_system"]["regions"])["sound_speed_m_per_s"]
+        request["frequencies_hz"] = [kh * sound_speed / (2pi * edge)]
+        return request
+    end
+    run(kh, backend, limit=nothing) = withenv(() -> solve(request_at(kh, backend)), "BLAB_BEAT_LARGE_PANEL_KH" => limit)
+    correction(results) = only(results)["diagnostics"]["large_panel_correction"]
+    between = run(5.0, "metal")
+    @test only(between)["diagnostics"]["large_panel_max_kh"] ≈ 5.0 rtol = 1e-4
+    @test correction(between) == "not_needed"
+    @test correction(run(5.0, "cpu")) == "applied"
+    @test correction(run(7.0, "metal")) == "applied"
+    # The assembly and the field follow the report: the same numbers as with the rules off.
+    @test values(between) == values(run(5.0, "metal", "0"))
+    @test values(between) != values(run(5.0, "metal", "4"))
+end
+
 """BEAT's packaged coupled request (the frozen fixtures) on `backend`, optionally over rigid ground."""
 function coupled_request(; backend="metal", near=true, ground=false, frequencies=[500.0, 1000.0])
     request = Bundle.coupled_workload_request(; bem_backend=backend)

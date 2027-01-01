@@ -697,7 +697,7 @@ function solve_deploy_request_impl(
     singular_order = Int(get_value(request, "singular_order", 3))
     # Deploy always runs near corrections, which replace the same pairs as the
     # large-panel correction, so it keeps the fixed rules and says so.
-    large_panel_status = large_panel_report(LargePanelRules(mesh, singular_order), k, nothing, LARGE_PANEL_NEAR_CORRECTION)
+    large_panel_status = large_panel_report(LargePanelRules(mesh, singular_order; backend=beat_backend), k, nothing, LARGE_PANEL_NEAR_CORRECTION)
     large_panel_message = large_panel_warning(large_panel_status, frequency)
     if large_panel_message !== nothing && !large_panel_warned[]
         emit_event("status"; message=large_panel_message, level="warning")

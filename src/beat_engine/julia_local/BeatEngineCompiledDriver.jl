@@ -1353,7 +1353,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     cpu_field_cache_by_order = Dict{Int,Any}(base_order => cpu_field_cache)
     cpu_assembly_cache_by_order = Dict{Tuple{Int,Bool},Any}()
     # Every backend reports large panels; only CPU and Metal integrate them.
-    large_panel_mesh_rules = LargePanelRules(mesh, singular_order)
+    large_panel_mesh_rules = LargePanelRules(mesh, singular_order; backend)
     large_panel_rules = backend in (:cpu, :metal) ? large_panel_mesh_rules : nothing
     large_panel_warned = false
     cancel_path = get(request, "cancel_path", nothing)
@@ -3418,7 +3418,7 @@ function solve_request_impl(request; event_mode=false)
     metal_field_points = nothing
     pipeline_candidate = use_condensed_solver && coupled_cache !== nothing && length(pipeline_frequencies) > 1
     # Coupled solves keep the fixed rules; report and warn about large panels.
-    large_panel_mesh_rules = LargePanelRules(bem_mesh, singular_order)
+    large_panel_mesh_rules = LargePanelRules(bem_mesh, singular_order; backend=bem_backend)
     large_panel_warned = false
     try
         # CPU regular pairs and exterior fields use BLAB_BEAT_CPU_REGULAR_KERNEL and
@@ -4436,7 +4436,7 @@ function evaluate_bem_field_request_impl(request, request_path)
     # The retained sources hold the base rule. A frequency with large panels
     # evaluates with this frequency's sources instead, as the solve did.
     large_panels = backend in (:cpu, :metal) ?
-        large_panel_plan(LargePanelRules(mesh), wavenumber) : nothing
+        large_panel_plan(LargePanelRules(mesh; backend), wavenumber) : nothing
     if large_panels !== nothing
         planned = build_field_evaluation_cache(
             mesh, retained.rule; symmetry_mode=symmetry, large_panels=large_panels,

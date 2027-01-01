@@ -10,7 +10,8 @@ problem.
 
 ## The rule
 
-A panel with `k * h` above 4 gets its own quadrature order,
+A panel with `k * h` above the limit, 4 on the CPU and 6 on Metal, gets its own
+quadrature order,
 
 ```text
 n = max(4, ceil(k * h / 2) + 1)
@@ -28,7 +29,7 @@ of its points. Each panel decides from its own size:
   of its panels, and never below the request's `singular_order`;
 - field evaluation uses each panel's rule for its sources.
 
-`BLAB_BEAT_LARGE_PANEL_KH` overrides the limit. `0` turns this off, which is how
+`BLAB_BEAT_LARGE_PANEL_KH` overrides the limit on every backend. `0` turns this off, which is how
 to reproduce the fixed-rule numbers.
 
 ## How it is applied
@@ -144,7 +145,22 @@ largest within 20 dB of the peak; assembly is the median of three interleaved ru
 The cost follows the share of panels above the limit: 3,782 of 7,374 in the last row,
 against 680 at a limit of 6. A limit of 3 is not consistently better near the peak and
 takes in more. Below order 4 a rule would be no better than the base rule, so order 4
-is the lowest used. Metal uses the same limit; its cost there has not been measured.
+is the lowest used.
+
+Metal keeps a limit of 6, because the correction costs more there and gained little on the
+mesh measured: `test_meshes/sample_detailed.msh` (7,000 triangles), Float32, full model, on one
+Apple GPU on a busy machine. The error is the largest within 20 dB of the peak against a limit
+of 2, and assembly is the median of three interleaved runs:
+
+| Frequency | Error at limit 6 / 4 | Assembly at limit 6 / 4 |
+|---|---|---|
+| 8 kHz | 0.004 / 0.004 dB | 0.45 / 0.62 s |
+| 12 kHz | 0.029 / 0.033 dB | 0.56 / 1.39 s |
+| 16 kHz | 0.084 / 0.034 dB | 1.55 / 1.84 s |
+
+With panels between the two limits, Metal and CPU results differ by the error that a limit of 6
+leaves: up to 0.9 dB on the meshes in the table before this one. Set
+`BLAB_BEAT_LARGE_PANEL_KH` to run both under one limit.
 
 ## Gates
 

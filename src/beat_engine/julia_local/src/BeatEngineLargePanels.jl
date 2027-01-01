@@ -44,7 +44,10 @@ function _large_panel_env(name::String, default::Float64)
     return parsed
 end
 
-beat_large_panel_kh_limit() = _large_panel_env("BLAB_BEAT_LARGE_PANEL_KH", 4.0)
+# Metal starts later: its correction costs more there; see docs/Large Panels.md.
+large_panel_default_kh_limit(backend::Symbol) = backend == :metal ? 6.0 : 4.0
+beat_large_panel_kh_limit(backend::Symbol=:cpu) =
+    _large_panel_env("BLAB_BEAT_LARGE_PANEL_KH", large_panel_default_kh_limit(backend))
 # A solve path without the correction warns only from here: below it the error stays small.
 const BEAT_LARGE_PANEL_WARNING_KH = 6.0
 
@@ -67,6 +70,8 @@ struct LargePanelRules{T<:AbstractFloat}
     face_vertices::Vector{NTuple{3,SVector{3,T}}}
     max_edges::Vector{Float64}
     singular_order::Int
+    # The backend that solves with these rules; it sets the default k*h limit.
+    backend::Symbol
     panel_rules::Dict{Int,TriangleRule{T}}
     # Keyed by order, element set and the static near-correction plan the cache leaves out (0: none).
     singular_caches::Dict{Tuple{Int,Vector{Int},Int},SingularCorrectionCache{T}}
@@ -77,13 +82,13 @@ struct LargePanelRules{T<:AbstractFloat}
 end
 
 # Field evaluation reads panel rules only, so it can leave the Duffy order out.
-function LargePanelRules(mesh::BoundaryMesh{T}, singular_order::Int=4) where {T<:AbstractFloat}
+function LargePanelRules(mesh::BoundaryMesh{T}, singular_order::Int=4; backend::Symbol=:cpu) where {T<:AbstractFloat}
     max_edges = [
         maximum(norm(SVector{3,Float64}(vertices[a]) - SVector{3,Float64}(vertices[b])) for (a, b) in ((1, 2), (2, 3), (3, 1)))
         for vertices in mesh.face_vertices
     ]
     return LargePanelRules{T}(
-        mesh.face_vertices, max_edges, singular_order,
+        mesh.face_vertices, max_edges, singular_order, backend,
         Dict{Int,TriangleRule{T}}(), Dict{Tuple{Int,Vector{Int},Int},SingularCorrectionCache{T}}(),
         Dict{Tuple{Int,SVector{3,Int},Vector{Int},Int},BeatCpuImageSingularCache{T}}(), IdDict{Any,Int}(), ReentrantLock(),
     )
@@ -108,7 +113,7 @@ callers then run exactly the unplanned code.
 large_panel_plan(::Nothing, k::Real) = nothing
 function large_panel_plan(rules::LargePanelRules{T}, k::Real) where {T<:AbstractFloat}
     wavenumber = abs(Float64(k))
-    limit = beat_large_panel_kh_limit()
+    limit = beat_large_panel_kh_limit(rules.backend)
     limit > 0 || return nothing
     any(edge -> wavenumber * edge > limit, rules.max_edges) || return nothing
     panel_orders = [wavenumber * edge > limit ? large_panel_regular_order(wavenumber * edge) : 0 for edge in rules.max_edges]
@@ -152,7 +157,7 @@ corrected or not; `max_order` is the largest rule order used, 0 when none was.
 """
 function large_panel_report(rules::LargePanelRules, k::Real, plan, unapplied::String)
     wavenumber = abs(Float64(k))
-    limit = beat_large_panel_kh_limit()
+    limit = beat_large_panel_kh_limit(rules.backend)
     max_kh = wavenumber * maximum(rules.max_edges; init=0.0)
     panels = limit > 0 ? count(edge -> wavenumber * edge > limit, rules.max_edges) : 0
     correction = plan !== nothing ? "applied" :

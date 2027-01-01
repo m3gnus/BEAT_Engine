@@ -44,6 +44,20 @@ const _LP = BeatEngineCore
     withenv("BLAB_BEAT_LARGE_PANEL_KH" => "0") do
         @test large_panel_plan(rules, 1000.0) === nothing
     end
+    # Metal starts at 6, everything else at 4; an override sets both.
+    metal = LargePanelRules(mesh, 4; backend=:metal)
+    report(r, kh) = large_panel_report(r, kh / h, large_panel_plan(r, kh / h), "")
+    withenv("BLAB_BEAT_LARGE_PANEL_KH" => nothing) do
+        @test [_LP.beat_large_panel_kh_limit(b) for b in (:cpu, :metal, :cuda, :rocm)] == [4.0, 6.0, 4.0, 4.0]
+        @test report(rules, 5.0).correction == "applied" && report(rules, 5.0).limit == 4.0
+        @test report(metal, 5.0).correction == "not_needed" && report(metal, 5.0).limit == 6.0
+        @test report(metal, 5.0).panels == 0
+        @test report(metal, 7.0).correction == "applied"
+        @test large_panel_plan(metal, 7.0 / h).panel_orders == large_panel_plan(rules, 7.0 / h).panel_orders
+    end
+    withenv("BLAB_BEAT_LARGE_PANEL_KH" => "4") do
+        @test report(metal, 5.0).correction == "applied"
+    end
     withenv("BLAB_BEAT_LARGE_PANEL_KH" => "nonsense") do
         @test_throws ErrorException large_panel_plan(rules, 1000.0)
     end
