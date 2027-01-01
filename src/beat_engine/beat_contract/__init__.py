@@ -160,7 +160,10 @@ def exterior_bem_options(options: dict) -> list[str]:
         names.append("infinite_baffle_boundary_id")
     if str(options.get("symmetry", "off")).strip().lower() == "x_ground":
         names.append("x_ground")
-    if options.get("near_correction_enabled") is True and options.get("near_correction_above_band", "refuse") != "refuse":
+    if (
+        options.get("near_correction_enabled") is True
+        and options.get("near_correction_above_band", "refuse") != "refuse"
+    ):
         names.append("near_correction_above_band")
     return names
 

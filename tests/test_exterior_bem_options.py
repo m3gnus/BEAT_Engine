@@ -132,8 +132,11 @@ def ready():
 
 @pytest.mark.parametrize(
     ("name", "options"),
-    [*((name, {name: value}) for name, value in OPTIONS.items()), ("x_ground", {"symmetry": "x_ground"}),
-     ("near_correction_above_band", {"near_correction_enabled": True, "near_correction_above_band": "skip"})],
+    [
+        *((name, {name: value}) for name, value in OPTIONS.items()),
+        ("x_ground", {"symmetry": "x_ground"}),
+        ("near_correction_above_band", {"near_correction_enabled": True, "near_correction_above_band": "skip"}),
+    ],
 )
 def test_option_needs_an_advertising_worker(ready, name, options):
     request, _ = tube_request(**options)
