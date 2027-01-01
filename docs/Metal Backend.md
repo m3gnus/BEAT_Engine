@@ -485,8 +485,8 @@ constant; an M1 Max should run the calibration script.
 
 ### Verified solve (opt-in)
 
-`solver_options.metal_verified_solve: true` checks every answer before it is
-returned. It is off by default, and results without it are unchanged. It needs
+`solver_options.metal_verified_solve: true` checks the solution of every
+frequency before its results are returned. It is off by default, and results without it are unchanged. It needs
 an exterior request with `precision: "float32"` and `burton_miller_assembly:
 "direct_system"`; anything else is refused. A worker that supports it lists
 `metal_verified_solve` under `exterior_bem_options.metal`.
@@ -499,21 +499,29 @@ Float32 digits if it is within 1.3 times the limit. If it still misses, the
 request fails with the frequency, the residuals and what to do. No frequency is
 left out of a result.
 
+With transducers the limit applies twice: to each part of the motion basis, and
+to the combined pressure of each excitation. The combined residual is computed
+before that pressure is rounded to Float32.
+
 The residual proves that the stored system was solved. It does not measure
-errors made while assembling it.
+errors made while assembling it, or in the fields and impedances computed from
+the solution. Those outputs, and a network's velocities and currents, are only
+checked for NaN and infinite values. Finding one fails the request with the
+quantity and the frequency.
 
 With the near correction on, a verified solve also refuses a near pair whose
-integral did not converge, and checks at every frequency that each selected
-pair was corrected.
+integral did not converge. At every frequency it counts the pairs added to the
+system and fails if that is not the number selected. The count does not check
+their values.
 
 The `metal_verified_solve` diagnostic reports the limit, the residuals before
-and after correction, and the number of corrections and rounding stages.
+and after correction, the combined residuals with transducers, and the number of
+corrections and rounding stages.
 `BLAB_METAL_RESIDUAL_LIMIT` may set a smaller limit, never a larger one.
 
 #### Reciprocal tiles
 
-A verified solve also assembles faster. The stock kernels evaluate every pair of
-panels twice, once in each direction. The distance is the same both ways, so the
+The stock kernels evaluate every pair of panels twice, once in each direction. The distance is the same both ways, so the
 reciprocal tiles evaluate it once and write both directions. Nothing is assumed
 about the symmetry of the assembled system.
 
@@ -527,6 +535,17 @@ The two kernels sum in different orders, so their results differ by Float32
 rounding. macOS compiles the tile kernels from source on first use; nothing
 prebuilt is installed. `BLAB_METAL_RECIPROCAL_TILES=off` keeps the verified
 solve on the stock kernels.
+
+Measured on an M1 Max with one quarter-symmetric horn, one drive and 33
+frequencies from 200 Hz to 20 kHz, in a warm worker. Median and range of nine
+solves, in seconds, with other work running on the machine:
+
+| `BLAB_BEAT_LARGE_PANEL_KH` | Option off | Verified, stock kernels | Verified, tiles | Frequencies on tiles |
+| --- | --- | --- | --- | --- |
+| 4 (default) | 2.46 (2.41-2.56) | 2.46 (2.42-2.60) | 1.77 (1.71-1.91) | 27 of 33 |
+| 6 | 2.16 (2.12-2.20) | 2.18 (2.13-2.29) | 1.44 (1.39-1.56) | 30 of 33 |
+
+The gain depends on the mesh, the frequencies and the machine.
 
 ## FEM static condensation
 
