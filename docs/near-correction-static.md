@@ -222,7 +222,7 @@ then does two things:
 
 The fused CPU system also solves the standard and complex-k equations
 (`docs/Exterior Formulations and Boundaries.md`). They take `-D` and `-S` from
-the same moments; complex k contracts them at `k (1 + i shift)`, and the plan's
+the same moments; complex k contracts them at `k + i shift |k|`, and the plan's
 `k_max` covers its modulus. Far pairs never hold a pair of P, absorbing walls
 and the throat-side operators of an infinite baffle use the corrected blocks,
 and the aperture's own single layer keeps its separate rules.
@@ -231,8 +231,9 @@ and the aperture's own single layer keeps its separate rules.
 |---|---|---|
 | CPU four operators, scalar and SIMD regular kernels | per-test sorted lists | host scatter |
 | CPU fused Burton-Miller (WG's default exterior), scalar and SIMD | per-test sorted lists | host scatter with q |
-| CPU condensed coupled (own regular fork) | per-test lists, per transform | host scatter |
-| CPU monolithic coupled | through the four-operator assembly | host scatter |
+| CPU condensed coupled, Burton-Miller (own regular fork) | per-test lists, per transform | host scatter |
+| CPU monolithic coupled, Burton-Miller | through the four-operator assembly | host scatter |
+| CPU coupled, standard and complex k (condensed and monolithic) | through the fused assembly, per-test sorted lists | host scatter |
 | Metal four operators (pair_gather) | one bit per pair and transform | host edit of the device operators |
 | Metal fused Burton-Miller | same bitmap | host edit of the system and right-hand side |
 | Metal combined coupled | same bitmap | host edit of A and the retained -C |

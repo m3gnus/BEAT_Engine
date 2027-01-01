@@ -43,7 +43,9 @@ A system with enclosed air (`coupled_fem_bem_lem`) takes `formulation` and
 `complex_k_shift` too, on the CPU backend, with or without electrodynamic
 transducers. Workers announce this separately under `coupled_bem_options`.
 Without an exterior region there is no boundary equation, so the options are
-refused. Coupled systems always use the fixed quadrature rules.
+refused. Coupled systems have no large-panel rules: each frequency uses one
+regular quadrature order, `quadrature_order` unless `regular_quadrature_mode`
+selects it by wavelength.
 
 With `complex_k` only the kernels of the boundary integrals use the shifted k.
 The enclosed air, the interface conditions, the source scaling, the lumped
