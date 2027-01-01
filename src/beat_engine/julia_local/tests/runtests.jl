@@ -24,6 +24,7 @@ include(joinpath(@__DIR__, "metal_coupled_host_tests.jl"))
 
 include(joinpath(@__DIR__, "..", "src", "BeatEngineCore.jl"))
 using .BeatEngineCore
+include(joinpath(@__DIR__, "verified_solve_tests.jl"))
 include(joinpath(@__DIR__, "near_correction_rule_independence.jl"))
 include(joinpath(@__DIR__, "near_correction_static_tests.jl"))
 include(joinpath(@__DIR__, "compiled_ground_contract_tests.jl"))

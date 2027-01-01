@@ -113,6 +113,15 @@ end
     end
 end
 
+@testset "verified-solve precompile workload runs (strict)" begin
+    # The package build only warns when a workload fails.
+    bundle = BeatEngineCompiledMetalBundle
+    @test bundle.precompile_verified_solve_workload() === nothing
+    # Metal objects belong to one process and must never reach the package image.
+    @test bundle.BeatEngineCore._metal_tile_kernels[] === nothing
+    @test isempty(bundle.BeatEngineCore._metal_reciprocal_tables)
+end
+
 @testset "near-correction precompile workload selects both tiers" begin
     # The package image only holds the near-on call graph if the workload's slab puts pairs
     # of every kind the routes handle in P (CPU backend: no device needed).

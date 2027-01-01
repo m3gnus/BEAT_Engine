@@ -65,9 +65,13 @@ end
 function _build_metal_fused_gather_tables(cache::MetalRegularAssemblyCache)
     tables = cache.fused_gather_tables[]
     tables === nothing || return tables
+    return cache.fused_gather_tables[] = _metal_chunk_gather_tables(cache, _metal_fused_chunk_size(length(cache.element_indices)))
+end
+
+"""The panels of `cache` in chunks of `chunk_size`, with each chunk's nodes and their panel corners."""
+function _metal_chunk_gather_tables(cache::MetalRegularAssemblyCache, chunk_size::Int)
     indices = cache.element_indices
     element_count = length(indices)
-    chunk_size = _metal_fused_chunk_size(element_count)
     chunk_count = cld(element_count, chunk_size)
     p1_dofs = Array(cache.p1_dofs)
     element_positions = zeros(Int32, cache.face_count)
@@ -98,7 +102,7 @@ function _build_metal_fused_gather_tables(cache::MetalRegularAssemblyCache)
         end
         chunk_node_offsets[chunk + 1] = length(chunk_nodes) + 1
     end
-    tables = MetalFusedGatherTables(
+    return MetalFusedGatherTables(
         chunk_size,
         chunk_count,
         MtlArray(Int32.(indices)),
@@ -108,19 +112,22 @@ function _build_metal_fused_gather_tables(cache::MetalRegularAssemblyCache)
         MtlArray(inc_offsets),
         MtlArray(inc_packed),
     )
-    cache.fused_gather_tables[] = tables
-    return tables
 end
 
 function _release_metal_fused_gather_tables!(cache::MetalRegularAssemblyCache)
     tables = cache.fused_gather_tables[]
     tables === nothing && return nothing
+    _free_metal_fused_gather_tables!(tables)
+    cache.fused_gather_tables[] = nothing
+    return nothing
+end
+
+function _free_metal_fused_gather_tables!(tables::MetalFusedGatherTables)
     Metal.unsafe_free!(tables.elements)
     Metal.unsafe_free!(tables.element_positions)
     Metal.unsafe_free!(tables.chunk_nodes)
     Metal.unsafe_free!(tables.inc_offsets)
     Metal.unsafe_free!(tables.inc_packed)
-    cache.fused_gather_tables[] = nothing
     return nothing
 end
 
@@ -616,6 +623,10 @@ K', D or H. `q_neumann` is `dp0_dof_count x drive_count`; every drive's
 right-hand side is accumulated in the same pass, so one assembly serves the
 whole channel set at a frequency exactly as one factorization does.
 
+`reciprocal_tiles=true` evaluates each pair of panels once for both directions where that
+is possible (BeatEngineMetalReciprocal.jl); `assembly_mode` in the result says which
+kernels ran.
+
 Returns `(matrix, rhs, metadata)` with `matrix` `N x N` and `rhs` `N x drives`,
 both Metal-resident. The caller owns and releases them.
 """
@@ -639,6 +650,7 @@ function assemble_burton_miller_neumann_system_metal(
     timing=nothing,
     near_static=nothing,
     large_panels=nothing,
+    reciprocal_tiles::Bool=false,
 ) where {T<:AbstractFloat}
     _require_metal!()
     large_panels === nothing || !skip_singular || error("Large-panel integration corrects the singular pass; it cannot skip it.")
@@ -669,7 +681,9 @@ function assemble_burton_miller_neumann_system_metal(
     end
     d_q = q_host isa MtlArray ? q_host : MtlArray(Complex{T}.(q_host))
     owns_q = !(q_host isa MtlArray)
-    tables = _metal_fused_gather_tables(device_cache)
+    tile = reciprocal_tiles ? _metal_reciprocal_tile_size(device_cache, drive_count, near_static, large_panels) : 0
+    reciprocal = tile == 0 ? nothing : _metal_reciprocal_tables_for(device_cache, tile)
+    tables = reciprocal === nothing ? _metal_fused_gather_tables(device_cache) : reciprocal.gather
     lhs = rhs = rhs_partial = blocks = nothing
     succeeded = false
     stage_timings = Dict{String,Float64}()
@@ -686,7 +700,9 @@ function assemble_burton_miller_neumann_system_metal(
             # into their initial contents and therefore require zero-fill.
             rhs = MtlArray{Complex{T},2,storage}(undef, p1_count, drive_count)
             # Pair scratch belongs to this assembly, never to the shared geometry cache.
-            blocks = MtlArray{Float32}(undef, _METAL_FUSED_COMPONENTS * length(device_cache.element_indices) * tables.chunk_size)
+            blocks = reciprocal === nothing ?
+                MtlArray{Float32}(undef, _METAL_FUSED_COMPONENTS * length(device_cache.element_indices) * tables.chunk_size) :
+                _take_metal_reciprocal_scratch!(reciprocal)
             rhs_partial = Metal.zeros(Complex{T}, p1_count, tables.chunk_size, drive_count)
             Metal.synchronize()
         end
@@ -710,7 +726,12 @@ function assemble_burton_miller_neumann_system_metal(
             end
             panel_tables = large_panels === nothing ? nothing : _metal_large_panel_tables(large_panels, rule, device_cache.element_indices)
             try
-                _launch_metal_fused_pair_kernels!(lhs, rhs_partial, d_q, device_cache, k, transforms, blocks, stage_timings, panel_tables)
+                if reciprocal === nothing
+                    _launch_metal_fused_pair_kernels!(lhs, rhs_partial, d_q, device_cache, k, transforms, blocks, stage_timings, panel_tables)
+                else
+                    _launch_metal_reciprocal_tiles!(lhs, rhs_partial, d_q, q_host isa MtlArray ? Array(q_host) : q_host,
+                        device_cache, k, transforms, reciprocal, blocks)
+                end
                 Metal.synchronize()
             finally
                 panel_tables === nothing || _release_metal_large_panel_tables!(panel_tables)
@@ -839,10 +860,20 @@ function assemble_burton_miller_neumann_system_metal(
             drive_count=drive_count,
             on_gpu=true,
             gpu_backend=:metal,
-            assembly_mode=:metal_fused_burton_miller,
+            assembly_mode=reciprocal === nothing ? :metal_fused_burton_miller : :metal_reciprocal_burton_miller,
         )
     finally
-        blocks === nothing || Metal.unsafe_free!(blocks)
+        if reciprocal_tiles && !succeeded
+            # Launched work may still be running; wait for it before its buffers are freed.
+            try
+                Metal.synchronize()
+            catch
+                # The failure that brought us here is the one to report.
+            end
+        end
+        if blocks !== nothing
+            reciprocal !== nothing && succeeded ? _return_metal_reciprocal_scratch!(reciprocal, blocks) : Metal.unsafe_free!(blocks)
+        end
         rhs_partial === nothing || Metal.unsafe_free!(rhs_partial)
         owns_q && Metal.unsafe_free!(d_q)
         owns_identity_cache && release_metal_fused_identity_cache!(identity_cache)
@@ -916,6 +947,20 @@ function solve_metal_burton_miller_system_with_report(
         host.matrix, host.rhs; method=method, preserve_matrix=true,
         sweep_state=sweep_state, frequency=frequency,
     )
+end
+
+"""
+    solve_metal_burton_miller_system_verified(system; frequency)
+
+`solve_metal_burton_miller_system_with_report` through `beat_solve_verified_system`:
+always the dense LU, and a pressure only if every drive passes the Float64 residual limit.
+"""
+function solve_metal_burton_miller_system_verified(system; frequency::Real=NaN)
+    eltype(system.matrix) === ComplexF32 || error("The verified Metal solve needs a Float32 system.")
+    host = metal_host_burton_miller_system(system)
+    # The host arrays may alias buffers that only the device arrays keep alive.
+    pressure, report = GC.@preserve system host beat_solve_verified_system(host.matrix, host.rhs; frequency=frequency)
+    return pressure, merge(report, (near_static_pairs=system.near_static_pairs, assembly_mode=system.assembly_mode))
 end
 
 function solve_metal_burton_miller_system(system; method::Symbol=beat_dense_solve_method())

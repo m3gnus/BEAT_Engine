@@ -510,6 +510,15 @@ end
 end
 
 @testset "static near correction: refusals name the remedy" begin
+    # A verified solve refuses a pair that did not converge; an ordinary one only counts it.
+    converged = build_near_correction_static_plan(slab_mesh(), :off; k_max=20.0)
+    with(object, field, value) = typeof(object)(
+        (name === field ? value : getfield(object, name) for name in fieldnames(typeof(object)))...)
+    @test B.near_correction_static_require_converged(nothing) === nothing
+    @test B.near_correction_static_require_converged(with(converged, :moments, with(converged.moments, :tier1_unconverged, 0))) === nothing
+    unconverged = with(converged, :moments, with(converged.moments, :tier1_unconverged, 3))
+    message = try B.near_correction_static_require_converged(unconverged); "" catch e; sprint(showerror, e) end
+    @test occursin("3 pair(s)", message) && occursin("metal_verified_solve off", message)
     mesh = case_mesh(:off)
     p1, dp0 = B.build_p1_space(mesh), B.build_dp0_space(mesh)
     rule = B.triangle_rule(Float64, 2)

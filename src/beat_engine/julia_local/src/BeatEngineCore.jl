@@ -1856,6 +1856,7 @@ include(joinpath(@__DIR__, "BeatEngineNearStatic.jl"))
 include(joinpath(@__DIR__, "BeatEngineNearRoutes.jl"))
 include(joinpath(@__DIR__, "BeatEngineFieldGradient.jl"))
 include(joinpath(@__DIR__, "BeatEngineDenseSolve.jl"))
+include(joinpath(@__DIR__, "BeatEngineVerifiedSolve.jl"))
 include(joinpath(@__DIR__, "BeatEngineSweepOverlap.jl"))
 include(joinpath(@__DIR__, "BeatEngineCpu.jl"))
 

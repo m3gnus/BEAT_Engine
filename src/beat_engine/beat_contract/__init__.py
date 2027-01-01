@@ -165,6 +165,8 @@ def exterior_bem_options(options: dict) -> list[str]:
         and options.get("near_correction_above_band", "refuse") != "refuse"
     ):
         names.append("near_correction_above_band")
+    if options.get("metal_verified_solve"):
+        names.append("metal_verified_solve")
     return names
 
 
@@ -201,6 +203,8 @@ def _exterior_bem_options(request: dict) -> None:
             _fail(f"{path}.complex_k_shift", "complex_k_shift must be finite and positive")
         if str(options.get("formulation", "")).strip().lower() != "complex_k":
             _fail(f"{path}.complex_k_shift", "complex_k_shift requires the complex_k formulation")
+    if not isinstance(options.get("metal_verified_solve", False), bool):
+        _fail(f"{path}.metal_verified_solve", "metal_verified_solve must be true or false")
     if options.get("near_correction_above_band", "refuse") not in ("refuse", "skip"):
         _fail(f"{path}.near_correction_above_band", "near_correction_above_band must be refuse or skip")
     names = exterior_bem_options(options)

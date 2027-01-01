@@ -483,6 +483,72 @@ constant; an M1 Max should run the calibration script.
 `BLAB_METAL_PIPELINE` forces the choice either way, and each frequency reports
 `metal_pipeline`, `metal_pipeline_reason` and `metal_overlap_saving_model_s`.
 
+### Verified solve (opt-in)
+
+`solver_options.metal_verified_solve: true` checks the solution of every
+frequency before its results are returned. It is off by default, and results without it are unchanged. It needs
+an exterior request with `precision: "float32"` and `burton_miller_assembly:
+"direct_system"`; anything else is refused. A worker that supports it lists
+`metal_verified_solve` under `exterior_bem_options.metal`.
+
+Each frequency is solved with one Float32 LU, never GMRES. A separate Float64
+product of the stored system then gives each drive's relative residual,
+`||b - A p|| / ||b||`, which must be below 1e-5. A drive that misses gets at
+most two corrections from the same factors, then an adjustment of its last
+Float32 digits if it is within 1.3 times the limit. If it still misses, the
+request fails with the frequency, the residuals and what to do. No frequency is
+left out of a result.
+
+With transducers the limit applies to each part of the motion basis. The
+residual of each excitation's combined pressure is reported as well, computed
+before that pressure is rounded to Float32. Drivers that nearly cancel each
+other raise it without anything being wrong, so the request fails only from
+1e-3, about 0.01 dB. `BLAB_METAL_RESIDUAL_LIMIT` does not change that.
+
+The residual proves that the stored system was solved. It does not measure
+errors made while assembling it, or in the fields and impedances computed from
+the solution. Those outputs, and a network's velocities and currents, are only
+checked for NaN and infinite values. Finding one fails the request with the
+quantity and the frequency.
+
+With the near correction on, a verified solve also refuses a near pair whose
+integral did not converge. At every frequency it counts the pairs added to the
+system and fails if that is not the number selected. The count does not check
+their values.
+
+The `metal_verified_solve` diagnostic reports the limit, the residuals before
+and after correction, the combined residuals with transducers, and the number of
+corrections and rounding stages.
+`BLAB_METAL_RESIDUAL_LIMIT` may set a smaller limit, never a larger one.
+
+#### Reciprocal tiles
+
+The stock kernels evaluate every pair of panels twice, once in each direction. The distance is the same both ways, so the
+reciprocal tiles evaluate it once and write both directions. Nothing is assumed
+about the symmetry of the assembled system.
+
+They run with the 6-point regular rule (`quadrature_order: 4`) when a frequency
+needs neither the near correction nor large-panel integration. Every other
+frequency uses the stock kernels. `metal_regular_kernel` in each result says
+which ran: `reciprocal_tiles` or `packed_fused`. A smaller
+`BLAB_BEAT_LARGE_PANEL_KH` therefore leaves fewer frequencies to the tiles.
+
+The two kernels sum in different orders, so their results differ by Float32
+rounding. macOS compiles the tile kernels from source on first use; nothing
+prebuilt is installed. `BLAB_METAL_RECIPROCAL_TILES=off` keeps the verified
+solve on the stock kernels.
+
+Measured on an M1 Max with one quarter-symmetric horn, one drive and 33
+frequencies from 200 Hz to 20 kHz, in a warm worker. Median and range of nine
+solves, in seconds, with other work running on the machine:
+
+| `BLAB_BEAT_LARGE_PANEL_KH` | Option off | Verified, stock kernels | Verified, tiles | Frequencies on tiles |
+| --- | --- | --- | --- | --- |
+| 4 (default) | 2.46 (2.41-2.56) | 2.46 (2.42-2.60) | 1.77 (1.71-1.91) | 27 of 33 |
+| 6 | 2.16 (2.12-2.20) | 2.18 (2.13-2.29) | 1.44 (1.39-1.56) | 30 of 33 |
+
+The gain depends on the mesh, the frequencies and the machine.
+
 ## FEM static condensation
 
 Coupled solves reduce the FEM interior onto the retained interface before
@@ -843,6 +909,8 @@ Normal application use does not require these environment variables.
 | `BLAB_METAL_ASSEMBLY_FIXED_SECONDS` | `0.016` | |
 | `BLAB_METAL_OVERLAP_COST_SECONDS` | `0.003` | |
 | `BLAB_METAL_OVERLAP_HOST_SLOWDOWN` | `0.1` | |
+| `BLAB_METAL_RESIDUAL_LIMIT` | `1e-5` | Limit of the opt-in [verified solve](#verified-solve-opt-in); only a smaller value is accepted. |
+| `BLAB_METAL_RECIPROCAL_TILES` | `auto` | Verified solve only: `off` assembles with the stock kernels. A size from 32 to 512 sets the tile's panels, for measurement. |
 | `BLAB_METAL_ATOMIC_SCATTER` | `1` | Diagnostic for `pair_atomic` only: `0` skips the atomic scatter to time the pair arithmetic (the operators are then wrong). |
 | `BLAB_COUPLED_STAGE_OVERLAP` | `auto` | Coupled solves: `auto` runs the FEM condensation on its own thread while the GPU assembles the BEM operators; `off` runs them in sequence; `on` forces the overlap on `beat_cpu` too. Needs more than one Julia thread. |
 | `BLAB_COUPLED_SWEEP_PIPELINE` | `auto` | Coupled sweeps: `auto` assembles the next frequency's BEM operators ahead when the run's own section times predict a saving (see [Coupled sweep pipeline](#coupled-sweep-pipeline)); `on` forces it from the second frequency, `off` never. Needs more than one Julia thread. |
