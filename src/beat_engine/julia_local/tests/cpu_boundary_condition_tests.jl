@@ -237,6 +237,10 @@ end
     planned = layer(4; large_panels=large_panel_plan(LargePanelRules(case.mesh, 4), k))
     @test relative(planned, fine) < 0.3 * relative(layer(4), fine)
     @test relative(planned, fine) < 5e-3
+    # A negative k, for exp(+i omega t), takes the same orders.
+    reversed = Core_._beat_cpu_aperture_single_layer(case.mesh, elements, aperture, -k, 4, images;
+        large_panels=large_panel_plan(LargePanelRules(case.mesh, 4), k))
+    @test relative(reversed, conj(planned)) < 1e-12
 end
 
 # Outward tubes standing 0.1 above the ground: the X >= 0 half, and the whole.
