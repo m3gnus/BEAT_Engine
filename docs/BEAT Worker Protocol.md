@@ -31,6 +31,7 @@ then emits the resulting object as a single JSON line on stdout, with `type: rea
 | `solve_kinds` | `exterior_bem`, `interior_fem`, `coupled_fem_bem_lem` |
 | `exterior_source_profiles` | List of non-empty strings naming supported ideal-velocity-source motion profiles; absent on older workers |
 | `exterior_bem_options` | Per-backend lists of supported [exterior formulation and boundary options](Exterior%20Formulations%20and%20Boundaries.md); absent on older workers, which would ignore them |
+| `exterior_transducer_options` | Per-backend lists of the `exterior_bem_options` names that also work with exterior electrodynamic transducers, among `infinite_baffle_boundary_id` and `x_ground`; absent on older workers, which refuse the combination. The other options need no entry here |
 | `backends` | Per-backend `available` boolean and optional explanatory `reason` |
 | `cancellation` | `marker_file`, for physical solves |
 | `field_cache` | Process lifetime, clearing conditions, and maximum entry count |

@@ -21,8 +21,7 @@ does not list, because an older worker would ignore it.
 `symmetry: "x_ground"` solves the X >= 0 half of a symmetric radiator standing
 above a rigid floor at Y = 0. It equals `ground` with the whole radiator, at half
 the unknowns. Impedance counts both halves but not the reflection in the floor.
-It needs the CPU backend and prescribed-velocity sources; electrodynamic
-transducers and coupled interiors are refused.
+It needs the CPU backend. Coupled interiors are refused.
 
 ## Formulations
 
@@ -51,10 +50,38 @@ mouth, all with normals pointing into the cavity. The solver couples the cavity
 to the half-space in front through the patch without adding unknowns. The mouth
 must be perpendicular to every symmetry plane.
 
-Pressure is zero at every point behind the baffle, including inside the horn.
+Field outputs are zero at every point behind the baffle, including inside the
+horn, where the real pressure is not zero; `bem_boundary_pressure` has it on the
+walls. `bem_field` does not know about the baffle: given the solved traces it
+returns a wrong field. Request the points with the solve instead.
 The field uses a fixed rule, so points within about one panel of the mouth are
-inaccurate. Electrodynamic transducers and ground planes are not supported
-together with a baffle.
+inaccurate. Ground planes are not supported together with a baffle.
+
+## Drivers with a baffle or `x_ground`
+
+Electrodynamic transducers work with both on the CPU backend. A worker lists the
+two options under `exterior_transducer_options` when it supports them together
+with drivers; older workers refuse the combination.
+
+The load on a diaphragm is `Z = F' p`, its force per unit velocity of each
+driver in turn. Behind a baffle, each of those solves already contains the
+mouth: eliminating the aperture is linear, so pressure, flux and field
+superpose with the solved velocities.
+
+- **Baffle.** The load is that of the cavity side, which radiates through the
+  mouth. The rear of the driver is not part of the model; use the sealed rear
+  chamber for its stiffness. The mouth cannot be part of a driver, so a
+  diaphragm flush with the baffle needs a shallow recess. Solid bodies inside
+  the cavity are wound outward, the cavity itself inward. Nothing may lie behind
+  the baffle outside the cavity; this is not checked.
+- **`x_ground`.** `surface_completion_factor * physical_driver_orbit_count` is 2:
+  a driver cut by X = 0 has completion 2, a driver beside it has orbit 2. The
+  image in the ground adds pressure but is not another driver, so it enters
+  neither factor.
+- The motion axis must lie in every active mirror plane (X = 0 for `x` and
+  `x_ground`; X = 0 and Y = 0 for `xy`). Sideways motion is refused: its mirror
+  image moves the other way. Motion towards the ground is allowed.
+- Driving one of two mirrored drivers alone needs the full model.
 
 ## Far pairs
 
@@ -72,3 +99,7 @@ waves in a tube, with the end correction of a flanged pipe, with energy balance
 and with a mirrored full mesh. `tests/test_exterior_bem_options.py` runs the
 same cases through the Python client when `BEAT_TEST_JULIA` names a Julia
 executable.
+`exterior_transducer_boundary_tests.jl` compares a driver in a flanged tube with
+duct modes matched to the impedance of a flanged opening, `x_ground` with
+free-space models of every copy and image at a higher quadrature order, and electrical input less the driver's
+losses with the power in the far field.

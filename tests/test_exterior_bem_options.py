@@ -146,6 +146,53 @@ def test_option_needs_an_advertising_worker(ready, name, options):
         negotiate_submission(ready, request, "solve")
 
 
+def with_driver(request, **parameters):
+    """Turn the piston into an electrodynamic transducer moving along z."""
+    system = request["compiled_system"]
+    system["contract_version"] = 3
+    system["components"][0].update(
+        kind="electrodynamic_transducer",
+        parameters={
+            "re_ohm": 6.0,
+            "le_h": 0.0005,
+            "bl_n_per_a": 3.0,
+            "mmd_kg": 0.0005,
+            "cms_m_per_n": 0.0005,
+            "rms_n_s_per_m": 0.3,
+            "motion_axis": [0.0, 0.0, 1.0],
+            **parameters,
+        },
+    )
+    system["excitation_ports"][0]["kind"] = "voltage"
+    request["outputs"] += [
+        {"id": name, "quantity": name, "target_ids": [], "options": {}}
+        for name in ("diaphragm_velocity", "voice_coil_current", "radiation_impedance_matrix")
+    ]
+    return request
+
+
+@pytest.mark.parametrize(
+    ("name", "options"),
+    [
+        ("infinite_baffle_boundary_id", {"infinite_baffle_boundary_id": "boundary:mouth"}),
+        ("x_ground", {"symmetry": "x_ground"}),
+    ],
+)
+def test_option_with_drivers_needs_an_advertising_worker(ready, name, options):
+    request = with_driver(tube_request(**options)[0])
+    negotiate_submission(ready, request, "solve")
+    older = copy.deepcopy(ready)
+    older.pop("exterior_transducer_options")
+    with pytest.raises(WorkerCompatibilityError, match=f"{name}.*electrodynamic_transducer"):
+        negotiate_submission(older, request, "solve")
+    # Sources keep working there, and so do drivers with the other options.
+    negotiate_submission(older, tube_request(**options)[0], "solve")
+    negotiate_submission(older, with_driver(tube_request(formulation="standard")[0]), "solve")
+    ready["exterior_transducer_options"] = {"cpu": name}
+    with pytest.raises(WorkerCompatibilityError, match="invalid exterior_transducer_options"):
+        negotiate_submission(ready, request, "solve")
+
+
 def test_default_formulation_still_works_with_older_workers(ready):
     ready.pop("exterior_bem_options")
     request, _ = tube_request(formulation="burton_miller", boundary_admittance={})
@@ -268,3 +315,31 @@ def test_half_model_over_ground_matches_the_whole_end_to_end(worker):
     for name in ("field", "impedance"):
         for part, whole in zip(results[0][name], results[1][name], strict=True):
             assert abs(part - whole) < 1e-4 * abs(whole)
+
+
+@pytest.mark.parametrize("combination", ["baffle", "x_ground"])
+def test_mirrored_driver_matches_the_whole_end_to_end(worker, combination):
+    half = reflected(quarter_tube(), axis=1)
+    whole = reflected(half, axis=0)
+    options = {"singular_order": 8}
+    modes = ("x", "off")
+    if combination == "baffle":
+        options["infinite_baffle_boundary_id"] = "boundary:mouth"
+    else:
+        modes = ("x_ground", "ground")
+        # Outward winding, standing 0.1 m above the ground.
+        half, whole = (
+            ([(x, y + 0.15, z) for x, y, z in mesh[0]], [[a, c, b] for a, b, c in mesh[1]], mesh[2])
+            for mesh in (half, whole)
+        )
+    cut = {"surface_completion_factor": 2, "fractional_symmetry_axes": ["x"], "symmetry_role": "fractional_driver"}
+    results = []
+    for mesh, symmetry, parameters in ((half, modes[0], cut), (whole, modes[1], {})):
+        request = with_driver(tube_request(mesh, symmetry=symmetry, **options)[0], **parameters)
+        arrays, diagnostics = solve(worker, request)
+        assert diagnostics["symmetry"] == symmetry
+        assert diagnostics["infinite_baffle"] is (combination == "baffle")
+        results.append(arrays)
+    for name in ("diaphragm_velocity", "voice_coil_current", "radiation_impedance_matrix", "field"):
+        for part, full in zip(results[0][name], results[1][name], strict=True):
+            assert abs(part - full) <= 1e-4 * abs(full)

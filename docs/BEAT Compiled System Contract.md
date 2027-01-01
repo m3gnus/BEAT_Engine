@@ -252,7 +252,7 @@ Here `p_j` is the unit-motion BEM basis pressure for component j, including
 all symmetry images, before solving the electrical/mechanical network.
 For ideal rows, `w_i` is the boundary motion weight for `uniform_normal`, or
 that weight times `normal dot motion_axis` for `rigid_translation`, and
-`c_i = physical_radiator_count`: 1 for off and rigid ground, 2 for x, and 4 for xy.
+`c_i = physical_radiator_count`: 1 for off and rigid ground, 2 for x and x_ground, and 4 for xy.
 For transducer rows, `w_i = boundary_motion_sign * boundary_motion_weight *
 (normal dot normalized_motion_axis)` and `c_i = surface_completion_factor`.
 The boundary sign occurs exactly once. A single y-plane reflection would also
@@ -430,22 +430,27 @@ single nonzero volume flow. No absolute-value substitution for S is valid.
 
 ### Current physical limits and compatibility gates
 
-Exterior transducers support **off, x, xy and rigid ground** symmetry.
+Exterior transducers support **off, x, xy, rigid ground and x_ground** symmetry,
+the last on the CPU only. An [infinite baffle](Exterior%20Formulations%20and%20Boundaries.md)
+works with off, x and xy.
 Ground has completion=orbit=1 and contributes an image only to the Green function.
 For x/xy, the existing image Green function reconstructs an even drive on all
 backends. Each motion axis must lie in every active symmetry plane, including
 planes that generate whole-driver orbit copies. The coupled parser's rule
 `surface_completion_factor * physical_driver_orbit_count = reduction_factor`
-applies (2 for x, 4 for xy). Completion enters the force integration only; orbit
+applies (2 for x and x_ground, 4 for xy). Completion enters the force integration only; orbit
 enters the published matrix row weights only. Effective area includes all real
 copies. Driving one member of a mirrored pair independently cannot be represented
 by this even symmetry sector: submit that drive with symmetry off.
 
-The exterior BEM mesh must consist of closed, consistently outward-wound solids.
+The exterior BEM mesh must consist of closed, consistently outward-wound solids,
+except the cavity behind an infinite baffle, which is wound inward.
 The worker checks two oppositely oriented incidences per edge and positive signed
 volume per connected shell. A single-incidence edge is allowed when both endpoints
-lie on one active image plane (X=0 for x; X=0 or Y=0 for xy; Y=0 for ground,
-within 1e-6 m). Reflection supplies the other incidence. Signed volume is computed
+lie on one active image plane: X=0 for x, X=0 or Y=0 for xy and x_ground, Y=0 for
+ground. Vertices near a mirror plane are snapped to it first; an edge on the
+ground must have Y within 4e-9 m of 0.
+Reflection supplies the other incidence. Signed volume is computed
 about an origin in all active planes, so virtual caps contribute zero. Ground
 triangles lying flat on Y=0 remain refused because they coincide with their images.
 The symmetry gate uses exact plane cuts of the same mirrored sphere triangles,

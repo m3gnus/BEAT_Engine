@@ -53,6 +53,12 @@
       "x_ground"
     ]
   },
+  "exterior_transducer_options": {
+    "cpu": [
+      "infinite_baffle_boundary_id",
+      "x_ground"
+    ]
+  },
   "coupled_exterior_source_profiles": [
     "uniform_normal",
     "rigid_translation"
