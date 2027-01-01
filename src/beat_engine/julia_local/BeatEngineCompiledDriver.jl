@@ -1408,6 +1408,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
         singular_order=singular_order,
         symmetry_mode=symmetry_mode,
         reciprocal_tiles=metal_verified,
+        gpu_touching_panels=metal_verified,
     )
     overlap_plan = direct_metal_assembly ? metal_sweep_overlap_plan(
         p1_space.global_dof_count, length(excitations), symmetry_mode;
@@ -1807,6 +1808,8 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 diagnostics["near_correction"] = BeatEngineCore.near_correction_static_diagnostics(near_static)
                 full_singular_cache === nothing || (diagnostics["near_correction"]["applied"] = near_covered)
             end
+            metal_verified &&
+                (diagnostics["metal_large_panel_touching"] = String(dense_solve_report.touching_panels))
             metal_verified &&
                 (diagnostics["metal_verified_solve"] = BeatEngineCore.beat_verified_solve_diagnostics(dense_solve_report; combined_residuals))
             if has_transducers

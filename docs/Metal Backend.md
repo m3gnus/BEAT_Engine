@@ -549,6 +549,23 @@ solves, in seconds, with other work running on the machine:
 
 The gain depends on the mesh, the frequencies and the machine.
 
+#### Touching large panels
+
+Large-panel integration (`Large Panels.md`) gives touching pairs Duffy rules of
+up to order 16. The stock solve runs them on the CPU after the GPU's singular
+pass, as a correction. A verified solve runs them on the GPU instead. They
+replace those pairs' blocks before the singular pass adds them up, so nothing
+is subtracted. Rules and orders are the same.
+
+The kernel builds the vector between two points from the edges at the vertex
+they share, so it never subtracts nearby coordinates. That makes its Float32
+blocks more accurate than the CPU pass's. The two differ by rounding.
+
+`metal_large_panel_touching` in each result says where these pairs ran: `gpu`,
+`cpu`, or `none` without large panels. The CPU still does them with the near
+correction on, above order 16, and on a GPU whose SIMD groups are not 32 wide.
+`BLAB_METAL_LARGE_PANEL_TOUCHING=cpu` selects it for comparison.
+
 ## FEM static condensation
 
 Coupled solves reduce the FEM interior onto the retained interface before
@@ -911,6 +928,7 @@ Normal application use does not require these environment variables.
 | `BLAB_METAL_OVERLAP_HOST_SLOWDOWN` | `0.1` | |
 | `BLAB_METAL_RESIDUAL_LIMIT` | `1e-5` | Limit of the opt-in [verified solve](#verified-solve-opt-in); only a smaller value is accepted. |
 | `BLAB_METAL_RECIPROCAL_TILES` | `auto` | Verified solve only: `off` assembles with the stock kernels. A size from 32 to 512 sets the tile's panels, for measurement. |
+| `BLAB_METAL_LARGE_PANEL_TOUCHING` | `auto` | Verified solve only: `cpu` integrates the large panels' touching pairs on the host. |
 | `BLAB_METAL_ATOMIC_SCATTER` | `1` | Diagnostic for `pair_atomic` only: `0` skips the atomic scatter to time the pair arithmetic (the operators are then wrong). |
 | `BLAB_COUPLED_STAGE_OVERLAP` | `auto` | Coupled solves: `auto` runs the FEM condensation on its own thread while the GPU assembles the BEM operators; `off` runs them in sequence; `on` forces the overlap on `beat_cpu` too. Needs more than one Julia thread. |
 | `BLAB_COUPLED_SWEEP_PIPELINE` | `auto` | Coupled sweeps: `auto` assembles the next frequency's BEM operators ahead when the run's own section times predict a saving (see [Coupled sweep pipeline](#coupled-sweep-pipeline)); `on` forces it from the second frequency, `off` never. Needs more than one Julia thread. |

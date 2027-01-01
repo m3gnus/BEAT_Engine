@@ -7,9 +7,10 @@
 # once per chunk and needs no gather of its own. A pair of small panels returns
 # straight away and those blocks are untouched.
 #
-# Image-touching pairs are not skipped here, unlike in the fused kernels: the
-# host's singular correction takes the same form as on the CPU, which assumes
-# the regular correction reached them. The static near correction's pairs are
+# Image-touching pairs are not skipped here, unlike in the fused kernels, when the
+# host integrates them: its singular correction takes the same form as on the CPU,
+# which assumes the regular correction reached them. With the touching pairs on the
+# GPU (BeatEngineMetalDuffy.jl) they are skipped. The static near correction's pairs are
 # skipped, by the same bitmap the fused kernels read.
 
 # One launch stays below this many point pairs. A chunk can be all large panels.
@@ -21,9 +22,10 @@ struct MetalLargePanelTables
     offsets     # Int32 per face: fine start, fine stop, base start, base stop
     point_counts::Vector{Int}   # fine points per element position
     total_points::Int
+    host_touching::Bool         # the host corrects the touching pairs
 end
 
-function _metal_large_panel_tables(plan::LargePanelPlan, base_rule::TriangleRule, element_indices)
+function _metal_large_panel_tables(plan::LargePanelPlan, base_rule::TriangleRule, element_indices; host_touching::Bool=true)
     mesh_vertices = plan.rules.face_vertices
     face_count = length(mesh_vertices)
     offsets = Vector{Int32}(undef, 4face_count)
@@ -49,7 +51,7 @@ function _metal_large_panel_tables(plan::LargePanelPlan, base_rule::TriangleRule
     try
         device_points = MtlArray(points)
         device_coords = MtlArray(coords)
-        return MetalLargePanelTables(device_points, device_coords, MtlArray(offsets), point_counts, sum(point_counts))
+        return MetalLargePanelTables(device_points, device_coords, MtlArray(offsets), point_counts, sum(point_counts), host_touching)
     catch
         device_points === nothing || Metal.unsafe_free!(device_points)
         device_coords === nothing || Metal.unsafe_free!(device_coords)
@@ -113,7 +115,7 @@ function _launch_metal_large_panel_kernels!(blocks, packed, cache, gather_tables
     for (transform_number, transform) in enumerate(transforms)
         (pair_offsets, singular_trial_indices, skip_mode, trial_sign_x, trial_sign_y, trial_sign_z,
          trial_curl_sign_x, trial_curl_sign_y, trial_curl_sign_z) = transform
-        panel_skip_mode = skip_mode == Int32(1) ? Int32(2) : skip_mode
+        panel_skip_mode = tables.host_touching && skip_mode == Int32(1) ? Int32(2) : skip_mode
         # The static near correction's pairs are its alone, as in the fused kernels.
         near_bits, near_row_words = _metal_near_static_bitmap(cache, transform_number)
         for (span_start, span_count, test_start, test_count) in spans

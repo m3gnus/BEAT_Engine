@@ -190,7 +190,7 @@ function _return_metal_reciprocal_scratch!(tables::MetalReciprocalTables, scratc
 end
 
 _metal_bind!(encoder, array::MtlArray, index::Int) = MTL.set_buffer!(encoder, array.data[], array.offset, index)
-function _metal_bind!(encoder, value::Union{_MetalTileConfig,UInt32}, index::Int)
+function _metal_bind!(encoder, value, index::Int)
     reference = Ref(value)
     GC.@preserve reference MTL.set_bytes!(encoder, Base.unsafe_convert(Ptr{Cvoid}, reference), sizeof(value), index)
 end
@@ -198,12 +198,12 @@ end
 # One dispatch of a source-compiled kernel into Metal.jl's open batch, so it keeps its order
 # with the `@metal` launches around it. The batch holds the buffers until the GPU is done.
 # The pool frees Metal's temporary objects, as Metal.jl does in its own launches.
-Metal.@autoreleasepool function _metal_tile_launch!(queue, pipeline::MTL.MTLComputePipelineState, width::Int, height::Int, arguments...)
+Metal.@autoreleasepool function _metal_source_launch!(queue, pipeline::MTL.MTLComputePipelineState, grid, group, arguments...)
     encoder = Metal.compute_encoder(queue)
     try
         Metal.set_pipeline!(queue, encoder, pipeline)
         foreach((index, argument) -> _metal_bind!(encoder, argument, index), 1:length(arguments), arguments)
-        MTL.dispatchThreads!(encoder, MTL.MTLSize(width, height, 1), MTL.MTLSize(_METAL_RECIPROCAL_GROUP..., 1))
+        MTL.dispatchThreads!(encoder, MTL.MTLSize(grid..., 1), MTL.MTLSize(group..., 1))
     catch
         Metal.end_encoder!(queue)
         rethrow()
@@ -212,6 +212,8 @@ Metal.@autoreleasepool function _metal_tile_launch!(queue, pipeline::MTL.MTLComp
     Metal.maybe_autoflush!(queue)
     return nothing
 end
+_metal_tile_launch!(queue, pipeline, width::Int, height::Int, arguments...) =
+    _metal_source_launch!(queue, pipeline, (width, height), _METAL_RECIPROCAL_GROUP, arguments...)
 
 """Assemble the regular pairs into `lhs` and `rhs_partial` with reciprocal tiles.
 

@@ -15,8 +15,8 @@ function metal_host_signatures()
     identity = core.MetalFusedIdentityCache{sparse_scatter,SparseMatrixCSC{ComplexF32,Int}}
     system = NamedTuple{
         (:matrix, :rhs, :regular_pairs, :singular_pairs, :image_singular_pairs, :near_static_pairs,
-         :drive_count, :on_gpu, :gpu_backend, :assembly_mode),
-        Tuple{shared(ComplexF32, 2),shared(ComplexF32, 2),Int,Int,Int,Int,Int,Bool,Symbol,Symbol},
+         :drive_count, :on_gpu, :gpu_backend, :assembly_mode, :touching_panels),
+        Tuple{shared(ComplexF32, 2),shared(ComplexF32, 2),Int,Int,Int,Int,Int,Bool,Symbol,Symbol,Symbol},
     }
     signatures = Tuple{Any,Tuple}[]
     function add(f, args; kwargs...)
@@ -40,7 +40,7 @@ function metal_host_signatures()
     fused_args = (mesh, core.P1Space, core.DP0Space, Vector{Vector{ComplexF32}}, Float32, rule)
     fused_kwargs = (device_cache=regular, singular_cache=core.SingularCorrectionCache{Float32},
                    device_singular_cache=singular, identity_cache=identity,
-                   singular_order=Int, symmetry_mode=Symbol, reciprocal_tiles=Bool)
+                   singular_order=Int, symmetry_mode=Symbol, reciprocal_tiles=Bool, gpu_touching_panels=Bool)
     for panels in (Nothing, core.LargePanelPlan{Float32})
         add(assemble_exterior_direct_metal, fused_args; fused_kwargs..., large_panels=panels)
         add(solve_exterior_direct_metal, fused_args; fused_kwargs..., large_panels=panels)
@@ -81,6 +81,10 @@ function metal_host_signatures()
     add(core._launch_metal_reciprocal_tiles!,
         (shared(ComplexF32, 2), private(ComplexF32, 3), private(ComplexF32, 2), Matrix{ComplexF32},
          regular, Float32, Vector{Any}, core.MetalReciprocalTables, tile_scratch))
+    add(core._metal_duffy_plan_pipeline, (core.LargePanelPlan{Float32}, Nothing, Type{Float32}))
+    add(core._metal_duffy_pipeline_for, (Metal.MTL.MTLDevice,))
+    add(core._metal_touching_pairs_for, (mesh, singular, core.SymmetryTransform))
+    add(core._metal_duffy_launches, (core.LargePanelPlan{Float32}, Vector{core.MetalTouchingPair}))
     add(core.metal_host_burton_miller_system, (system,))
     add(core.solve_metal_burton_miller_system_with_report, (system,))
     add(core.release_metal_burton_miller_system!, (system,))

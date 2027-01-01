@@ -101,7 +101,15 @@ mktempdir() do directory
             ("6", ["reciprocal_tiles", "reciprocal_tiles", "packed_fused"]),
         )
             withenv("BLAB_BEAT_LARGE_PANEL_KH" => limit) do
-                @test kernels(solve(request)) == expected
+                touching(results) = [r["diagnostics"]["metal_large_panel_touching"] for r in results]
+                gpu = solve(request)
+                @test kernels(gpu) == expected
+                @test touching(gpu) == [kernel == "reciprocal_tiles" ? "none" : "gpu" for kernel in expected]
+                host = withenv(() -> solve(request), "BLAB_METAL_LARGE_PANEL_TOUCHING" => "cpu")
+                @test touching(host) == [kernel == "reciprocal_tiles" ? "none" : "cpu" for kernel in expected]
+                for (a, b) in zip(gpu, host)
+                    @test relative(values(a), values(b)) < 1e-4
+                end
             end
         end
     end

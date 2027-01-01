@@ -91,7 +91,7 @@ end
         BeatEngineCore._release_metal_large_panel_tables!(tables)
     end
     for counts in (fill(321, 20_000), [fill(6, 5_000); fill(321, 15_000)], [fill(6, 15_000); fill(321, 5_000)])
-        tables = BeatEngineCore.MetalLargePanelTables(nothing, nothing, nothing, counts, sum(counts))
+        tables = BeatEngineCore.MetalLargePanelTables(nothing, nothing, nothing, counts, sum(counts), true)
         chunk_start, chunk_count = 15_001, 3
         spans = BeatEngineCore._metal_large_panel_spans(tables, chunk_start, chunk_count)
         @test length(spans) > 1
@@ -128,7 +128,7 @@ end
     try
         # Only scheduling sees these inflated costs; both launches use the same points.
         counts = fill(10_000, length(cache.element_indices))
-        split = core.MetalLargePanelTables(tables.points4, tables.coords4, tables.offsets, counts, sum(counts))
+        split = core.MetalLargePanelTables(tables.points4, tables.coords4, tables.offsets, counts, sum(counts), true)
         chunk_start, chunk_count = 5, 20
         spans = core._metal_large_panel_spans(split, chunk_start, chunk_count)
         @test any(span -> span[3] > 1, spans)
