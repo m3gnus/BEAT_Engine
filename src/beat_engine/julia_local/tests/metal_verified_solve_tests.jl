@@ -77,6 +77,28 @@ mktempdir() do directory
         end
     end
 
+    @testset "each result says which kernels assembled it" begin
+        kernels(results) = [r["diagnostics"]["metal_regular_kernel"] for r in results]
+        request = plate_request(directory)
+        tiles = solve(request)
+        @test all(==("reciprocal_tiles"), kernels(tiles))
+        guard_only = withenv(() -> solve(request), "BLAB_METAL_RECIPROCAL_TILES" => "off")
+        @test all(==("packed_fused"), kernels(guard_only))
+        for (a, b) in zip(tiles, guard_only)
+            @test relative(values(a), values(b)) < 1e-5
+        end
+        # The plate's 40 mm panels (57 mm long edge) pass k h = 4 near 3.9 kHz and 6 near 5.8 kHz.
+        request["frequencies_hz"] = [1000.0, 5000.0, 9000.0]
+        for (limit, expected) in (
+            ("4", ["reciprocal_tiles", "packed_fused", "packed_fused"]),
+            ("6", ["reciprocal_tiles", "reciprocal_tiles", "packed_fused"]),
+        )
+            withenv("BLAB_BEAT_LARGE_PANEL_KH" => limit) do
+                @test kernels(solve(request)) == expected
+            end
+        end
+    end
+
     @testset "near correction is applied at every frequency" begin
         path = joinpath(directory, "slab.msh")
         write(path, Bundle.workload_thin_slab_mesh())

@@ -510,6 +510,24 @@ The `metal_verified_solve` diagnostic reports the limit, the residuals before
 and after correction, and the number of corrections and rounding stages.
 `BLAB_METAL_RESIDUAL_LIMIT` may set a smaller limit, never a larger one.
 
+#### Reciprocal tiles
+
+A verified solve also assembles faster. The stock kernels evaluate every pair of
+panels twice, once in each direction. The distance is the same both ways, so the
+reciprocal tiles evaluate it once and write both directions. Nothing is assumed
+about the symmetry of the assembled system.
+
+They run with the 6-point regular rule (`quadrature_order: 4`) when a frequency
+needs neither the near correction nor large-panel integration. Every other
+frequency uses the stock kernels. `metal_regular_kernel` in each result says
+which ran: `reciprocal_tiles` or `packed_fused`. A smaller
+`BLAB_BEAT_LARGE_PANEL_KH` therefore leaves fewer frequencies to the tiles.
+
+The two kernels sum in different orders, so their results differ by Float32
+rounding. macOS compiles the tile kernels from source on first use; nothing
+prebuilt is installed. `BLAB_METAL_RECIPROCAL_TILES=off` keeps the verified
+solve on the stock kernels.
+
 ## FEM static condensation
 
 Coupled solves reduce the FEM interior onto the retained interface before
@@ -871,6 +889,7 @@ Normal application use does not require these environment variables.
 | `BLAB_METAL_OVERLAP_COST_SECONDS` | `0.003` | |
 | `BLAB_METAL_OVERLAP_HOST_SLOWDOWN` | `0.1` | |
 | `BLAB_METAL_RESIDUAL_LIMIT` | `1e-5` | Limit of the opt-in [verified solve](#verified-solve-opt-in); only a smaller value is accepted. |
+| `BLAB_METAL_RECIPROCAL_TILES` | `auto` | Verified solve only: `off` assembles with the stock kernels. A size from 32 to 512 sets the tile's panels, for measurement. |
 | `BLAB_METAL_ATOMIC_SCATTER` | `1` | Diagnostic for `pair_atomic` only: `0` skips the atomic scatter to time the pair arithmetic (the operators are then wrong). |
 | `BLAB_COUPLED_STAGE_OVERLAP` | `auto` | Coupled solves: `auto` runs the FEM condensation on its own thread while the GPU assembles the BEM operators; `off` runs them in sequence; `on` forces the overlap on `beat_cpu` too. Needs more than one Julia thread. |
 | `BLAB_COUPLED_SWEEP_PIPELINE` | `auto` | Coupled sweeps: `auto` assembles the next frequency's BEM operators ahead when the run's own section times predict a saving (see [Coupled sweep pipeline](#coupled-sweep-pipeline)); `on` forces it from the second frequency, `off` never. Needs more than one Julia thread. |

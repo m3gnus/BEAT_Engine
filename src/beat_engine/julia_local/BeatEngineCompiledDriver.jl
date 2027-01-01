@@ -1360,6 +1360,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
         identity_cache=metal_fused_identity_cache,
         singular_order=singular_order,
         symmetry_mode=symmetry_mode,
+        reciprocal_tiles=metal_verified,
     )
     overlap_plan = direct_metal_assembly ? metal_sweep_overlap_plan(
         p1_space.global_dof_count, length(excitations), symmetry_mode;
@@ -1698,6 +1699,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                     error("Unsupported exterior output quantity: $quantity")
                 end
             end
+            reciprocal_tiles = metal_verified && dense_solve_report.assembly_mode === :metal_reciprocal_burton_miller
             diagnostics = Dict{String,Any}(
                 "precision" => precision_name,
                 "bem_backend" => String(backend),
@@ -1712,7 +1714,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 "cpu_singular_kernel" => backend == :cpu ? String(cpu_singular_kernel) : nothing,
                 "cpu_field_kernel" => backend == :cpu ? String(exterior_cpu_field_kernel(backend)) : nothing,
                 "metal_regular_kernel" => backend == :metal ?
-                    (direct_metal_assembly ? "packed_fused" : String(BeatEngineCore._normalized_metal_regular_kernel_mode())) : nothing,
+                    (reciprocal_tiles ? "reciprocal_tiles" : direct_metal_assembly ? "packed_fused" : String(BeatEngineCore._normalized_metal_regular_kernel_mode())) : nothing,
                 "metal_singular_kernel" => backend == :metal ?
                     (direct_metal_assembly ? "packed_grouped_duffy" : String(BeatEngineCore._normalized_metal_singular_mode())) : nothing,
                 "metal_field_kernel" => backend == :metal ?

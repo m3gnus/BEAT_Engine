@@ -40,7 +40,7 @@ function metal_host_signatures()
     fused_args = (mesh, core.P1Space, core.DP0Space, Vector{Vector{ComplexF32}}, Float32, rule)
     fused_kwargs = (device_cache=regular, singular_cache=core.SingularCorrectionCache{Float32},
                    device_singular_cache=singular, identity_cache=identity,
-                   singular_order=Int, symmetry_mode=Symbol)
+                   singular_order=Int, symmetry_mode=Symbol, reciprocal_tiles=Bool)
     for panels in (Nothing, core.LargePanelPlan{Float32})
         add(assemble_exterior_direct_metal, fused_args; fused_kwargs..., large_panels=panels)
         add(solve_exterior_direct_metal, fused_args; fused_kwargs..., large_panels=panels)
