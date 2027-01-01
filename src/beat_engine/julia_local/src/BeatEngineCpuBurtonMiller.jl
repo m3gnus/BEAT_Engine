@@ -280,6 +280,10 @@ absorbing walls, and `aperture` lists the mouth elements of a cavity in an
 infinite baffle; see `BeatEngineCpuSources.jl` and `BeatEngineCpuBaffle.jl`.
 Pass the solved pressure to `beat_cpu_total_neumann` for dp/dn everywhere.
 
+`robin_weights` is the same wall condition as the scattering loads state it, a
+third of `wall_ratio` per element. Without the two dense identities (both
+`nothing`) their terms are added face by face.
+
 Returns `(matrix, rhs, ...)` with `matrix` `N x N` and `rhs` `N x drives`.
 """
 function assemble_burton_miller_neumann_system_cpu(
@@ -291,6 +295,7 @@ function assemble_burton_miller_neumann_system_cpu(
     rule::TriangleRule{T};
     identity_p1_p1,
     identity_p1_dp0,
+    robin_weights=nothing,
     skip_singular::Bool=false,
     singular_order::Int=2,
     element_indices=eachindex(mesh.faces),
@@ -322,13 +327,17 @@ function assemble_burton_miller_neumann_system_cpu(
         cpu_cache.singular_order == singular_order || error("CPU assembly cache singular order does not match the requested order.")
         cpu_cache.rule == rule || error("CPU assembly cache quadrature rule does not match the requested rule.")
     end
-    q_neumann isa BeatCpuPanelSources && (wall_ratio !== nothing || aperture !== nothing) &&
+    q_neumann isa BeatCpuPanelSources && !(wall_ratio === robin_weights === aperture === nothing) &&
         error("Prepared panel sources already hold their walls and aperture.")
     q_host = q_neumann isa AbstractMatrix ? q_neumann : reshape(q_neumann, :, 1)
     size(q_host, 1) == dp0_space.global_dof_count ||
         error("Fused CPU Burton-Miller assembly needs one Neumann row per DP0 dof.")
     q_drives = q_neumann isa BeatCpuPanelSources ? q_neumann.drives : Matrix{Complex{T}}(q_host)
     drive_count = size(q_drives, 2)
+    if robin_weights !== nothing
+        wall_ratio === nothing || error("Give either wall_ratio or robin_weights, not both.")
+        wall_ratio = 3 .* robin_weights
+    end
     q_complex = q_neumann isa BeatCpuPanelSources ? q_neumann :
         wall_ratio === nothing && aperture === nothing ? q_drives :
         BeatCpuPanelSources(q_drives, dp0_space, wall_ratio, aperture)
@@ -519,10 +528,14 @@ function assemble_burton_miller_neumann_system_cpu(
         rhs .*= reshape(Complex{T}.(weights), :, 1)
     end
     identity_elapsed = @elapsed begin
-        lhs .+= Complex{T}(0.5) .* Complex{T}.(identity_p1_p1)
         # Only the normal-derivative equation puts an identity on the right.
-        coupling isa Complex &&
-            _beat_cpu_add_identity_sources!(lhs, rhs, q_complex, identity_p1_dp0, -Complex{T}(0.5) * coupling, p1_space, dp0_space)
+        if identity_p1_p1 === nothing && identity_p1_dp0 === nothing
+            _beat_cpu_add_face_identities!(lhs, rhs, q_complex, mesh, rule, weights,
+                coupling isa Complex ? -Complex{T}(0.5) * coupling : zero(Complex{T}), p1_space, dp0_space)
+        else
+            lhs .+= Complex{T}(0.5) .* Complex{T}.(identity_p1_p1)
+            coupling isa Complex && _beat_cpu_add_identity_sources!(lhs, rhs, q_complex, identity_p1_dp0, -Complex{T}(0.5) * coupling, p1_space, dp0_space)
+        end
     end
     aperture_flux = nothing
     if aperture !== nothing

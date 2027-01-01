@@ -33,7 +33,7 @@ then emits the resulting object as a single JSON line on stdout, with `type: rea
 | `exterior_bem_options` | Per-backend lists of supported [exterior formulation and boundary options](Exterior%20Formulations%20and%20Boundaries.md); absent on older workers, which would ignore them |
 | `exterior_transducer_options` | Per-backend lists of the `exterior_bem_options` names that also work with exterior electrodynamic transducers, among `infinite_baffle_boundary_id` and `x_ground`; absent on older workers, which refuse the combination. The other options need no entry here |
 | `coupled_bem_options` | The same as `exterior_bem_options`, for the options that coupled FEM-BEM systems also accept |
-| `backends` | Per-backend `available` boolean and optional explanatory `reason` |
+| `backends` | Per-backend `available` boolean and optional explanatory `reason`; optional `phasor_conventions` and `fem_region_material_models` narrow the worker-level lists for that backend (ROCm and Metal announce `["air"]`: no porous regions) |
 | `cancellation` | `marker_file`, for physical solves |
 | `field_cache` | Process lifetime, clearing conditions, and maximum entry count |
 | `runtime` | Julia runtime version |
@@ -78,14 +78,15 @@ and compiled payload follow the [compiled-system contract](BEAT%20Compiled%20Sys
 Field binary filenames resolve against the field request's directory. All paths
 are local to the worker; this protocol does not provide remote asset transfer.
 
-Field requests default to `field_quantity: "pressure"`. CPU and CUDA workers also
+Field requests default to `field_quantity: "pressure"`. CPU, CUDA, ROCm and Metal workers also
 advertise `pressure_gradient_v1` in the per-backend `field_quantities` ready map.
 This quantity requires quadrature order 4 and returns a complex `(point, 4)` array:
 pressure followed by its observation-coordinate derivatives in X, Y, Z (Pa/m).
 Binary arrays use C row order and the result echoes `field_quantity`. Clients must
 check the capability before requesting gradients from an older worker.
-The gradient is differentiated analytically; near-panel quadrature is refined
-adaptively on the CPU for both backends. Samples on the boundary are unsupported.
+All four backends evaluate analytic derivatives. Near-panel quadrature runs
+adaptively on the CPU. Metal evaluates the entire gradient on the host,
+preserving the requested Float32 or Float64 precision. Samples on the boundary are unsupported.
 With positive-time phasors, velocity is `gradient / (-i * omega * density)`.
 
 Before submission the client checks the selected contract versions, operation,

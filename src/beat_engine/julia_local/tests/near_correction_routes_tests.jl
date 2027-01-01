@@ -376,6 +376,26 @@ end
     end
 end
 
+@testset "static near correction under scattering loads" begin
+    mesh = case_mesh(:off)
+    p1, dp0 = B.build_p1_space(mesh), B.build_dp0_space(mesh)
+    rule = B.triangle_rule(Float64, 2)
+    k = 2pi * 900 / 343
+    plan = B.build_near_correction_static_plan(mesh, :off; k_max=k)
+    weights = [isodd(f) ? 0.26 - 0.81im : 0.0im for f in eachindex(mesh.faces)]
+    loads = [cis(0.17 * f * j) for f in eachindex(mesh.faces), j in 1:2]
+    identities = (identity_p1_p1=B.assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :p1),
+                  identity_p1_dp0=B.assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :dp0))
+    for kernel in (:scalar, :simd)
+        assembled(near; options...) = B.assemble_burton_miller_neumann_system_cpu(mesh, p1, dp0, loads, k, rule;
+            singular_order=4, regular_kernel=kernel, singular_kernel=kernel, near_static=near, options...)
+        robin(near) = assembled(near; identity_p1_p1=nothing, identity_p1_dp0=nothing, robin_weights=weights)
+        walls = assembled(plan; identities..., wall_ratio=3 .* weights)
+        @test relative(robin(plan).matrix, walls.matrix) < 1e-12 && relative(robin(plan).rhs, walls.rhs) < 1e-12
+        @test relative(robin(nothing).matrix, walls.matrix) > 1e-6
+    end
+end
+
 @testset "static near correction inside a baffled cavity" begin
     slab = slab_mesh(n=3)
     # The cavity's normals point inwards; its top is the mouth.

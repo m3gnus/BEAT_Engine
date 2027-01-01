@@ -230,7 +230,7 @@ end
     @test_throws "CPU backend" run("formulation" => "standard", "bem_backend" => "metal")
     @test_throws "exterior system" run("formulation" => "standard", "symmetry" => "x_ground")
     # Without an exterior region there is no boundary equation to choose.
-    @test_throws "requires an exterior region" run("formulation" => "standard"; edit=function (request)
+    @test_throws "requires an exterior system" run("formulation" => "standard"; edit=function (request)
         system = request["compiled_system"]
         filter!(region -> region["kind"] == "bounded_air", system["regions"])
         filter!(boundary -> boundary["region_id"] == "region:interior", system["boundaries"])

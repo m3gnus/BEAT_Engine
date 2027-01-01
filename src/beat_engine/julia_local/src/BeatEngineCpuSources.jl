@@ -165,6 +165,31 @@ function _beat_cpu_add_identity_sources!(lhs, rhs, sources::BeatCpuPanelSources,
     return nothing
 end
 
+# Both identity terms without the dense identity matrices, which on large meshes
+# cost more memory than the system itself. `row_weights` are the symmetry weights
+# those matrices would carry.
+function _beat_cpu_add_face_identities!(
+    lhs, rhs, sources, mesh::BoundaryMesh{T}, rule, row_weights, coefficient::Complex{T}, p1_space, dp0_space,
+) where {T}
+    mass = l2_identity_element_matrix(one(T), :p1, :p1, rule)
+    flux = l2_identity_element_matrix(one(T), :p1, :dp0, rule)
+    for (element, nodes) in enumerate(p1_space.local_to_global)
+        dof = dp0_space.local_to_global[element]
+        wall = sources isa BeatCpuPanelSources ? sources.wall[dof] : zero(Complex{T})
+        for (i, row) in enumerate(nodes)
+            scale = row_weights[row] * mesh.areas[element]
+            value = coefficient * (scale * flux[i, 1])
+            for drive in axes(rhs, 2)
+                rhs[row, drive] += value * sources[dof, drive]
+            end
+            for (j, column) in enumerate(nodes)
+                lhs[row, column] += scale * mass[i, j] / 2 - value * wall
+            end
+        end
+    end
+    return nothing
+end
+
 """
     beat_cpu_total_neumann(system, pressure, q_neumann, p1_space, dp0_space, wall_ratio=nothing)
 
