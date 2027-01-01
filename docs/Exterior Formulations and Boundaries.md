@@ -4,6 +4,9 @@ These options apply to exterior compiled systems on the CPU backend with
 `burton_miller_assembly: "direct_system"` (the default). Every other
 combination is refused, except that `x_ground` also accepts `operator_matrices`. They work with `off`, `x` and `xy` symmetry; `ground`
 and `x_ground` work with everything except a baffle.
+Requests with `incident_plane_wave` components refuse all of these
+options; their absorbing surfaces come from `wall_impedance`, see
+[exterior scattering](ExteriorScattering.md).
 
 | solver option | default | meaning |
 |---|---|---|
@@ -64,6 +67,12 @@ kernel at quadrature order 4. `BLAB_BEAT_CPU_FAR_PAIRS=off` restores six points
 everywhere.
 The `cpu_far_pairs` diagnostic says whether it was enabled, not how many pairs
 qualified.
+
+Plane-wave scattering on the CPU uses these far pairs and the
+[large-panel rule](Large%20Panels.md) too. Against the exact series for a rigid
+sphere the errors agree with the six-point rules to four digits up to
+`k h = 2.4`, and are slightly smaller above the large-panel limit. Set
+`BLAB_BEAT_CPU_FAR_PAIRS=off` and `BLAB_BEAT_LARGE_PANEL_KH=0` for the plain rules.
 
 ## Tests
 

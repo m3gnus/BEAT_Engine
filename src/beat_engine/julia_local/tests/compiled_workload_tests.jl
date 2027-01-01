@@ -240,7 +240,7 @@ end
         @test cpu["BLAB_COUPLED_DENSE_REFINEMENT"] == "auto" && cpu["BLAB_MUMPS_THREADS"] === nothing
         @test all(ENV[name] == value for (name, value) in inherited)
     end
-    @test_throws "defaults" bundle.coupled_workload_environment(; mumps=false, defaults=:cuda)
+    @test_throws "defaults" bundle.coupled_workload_environment(; mumps=false, defaults=:unknown)
 end
 
 @testset "coupled workload pins exactly what an unset environment selects" begin
@@ -251,7 +251,7 @@ end
               cc._interface_blocks_enabled, cc._demand_reconstruction_enabled, cc._fem_solver_selection,
               cc._interface_mass_solver_selection)
     cleared = [name => nothing for name in keys(ENV) if startswith(name, "BLAB_COUPLED_")]
-    for defaults in (:metal, :cpu)
+    for defaults in (:metal, :cpu, :cuda)
         unset = withenv(() -> [probe(defaults) for probe in probes], cleared...)
         # mumps=true keeps the resolved FEM solver instead of the host workload's UMFPACK override.
         pinned = withenv(() -> [probe(defaults) for probe in probes],
