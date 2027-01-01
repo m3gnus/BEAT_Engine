@@ -530,7 +530,7 @@ end
     @test B.near_correction_static_options(Dict{String,Any}()) === nothing
     @test B.near_correction_static_options(Dict{String,Any}("near_correction_enabled" => false)) === nothing
     defaults = B.near_correction_static_options(options())
-    @test defaults == (separation=0.5, singular_closeness=0.3, tier1_separation=0.1, tier1_closeness=0.15)
+    @test defaults == (separation=0.5, singular_closeness=0.3, tier1_separation=0.1, tier1_closeness=0.15, skip_above_band=false)
     @test B.near_correction_static_options(options("near_correction_separation" => 0.05)).tier1_separation == 0.05
     @test occursin("implements \"static\"", message(() -> B.near_correction_static_options(
         options("near_correction_scheme" => "tensor"))))

@@ -295,15 +295,17 @@ CUDA, ROCm, Metal in a worker that has not loaded it, and Metal when
 refuses the request before submission. Results carry the selection counts, thresholds, `k_max`,
 term count and build time in `diagnostics.near_correction`.
 
-**Skip mode.** With `near_correction_above_band: "skip"`, frequencies with
-`k * reach` up to 4 get the correction and the others are solved without it;
+**Skip mode.** With `near_correction_above_band: "skip"`, low
+frequencies get the correction and the others are solved without it: up to
+`k * reach = 4` for the longest pair, or to k = 37 (2 kHz in air) if that is
+higher and within the moments' limit of 12.
 `diagnostics.near_correction.applied` says which. On a quarter horn with a 5 mm
 wall (7,400 triangles, longest pair 104 mm, so up to 2.1 kHz) the standard
 equation's largest difference from Burton-Miller within 60 degrees fell from
 1.35 to 0.06 dB at 140 Hz and from 0.13 to 0.05 dB at 2 kHz; Burton-Miller itself
 moved by less than 0.01 dB. The plan covers that fixed band whatever the
 request's frequencies, and the worker keeps the last one, so the batches of a
-sweep build it once. Workers list `near_correction_above_band` under
+sweep build it once. A solve without skip mode frees it. Workers list `near_correction_above_band` under
 `exterior_bem_options`.
 
 Both compiled bundles' precompile workloads solve near-on requests (a thin

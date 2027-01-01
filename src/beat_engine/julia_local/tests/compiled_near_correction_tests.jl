@@ -133,48 +133,69 @@ end
 end
 
 @testset "compiled static near correction: skip mode" begin
-    requested(frequencies, formulation="standard"; enabled=true, skip=true) = begin
+    requested(frequencies, formulation="standard"; enabled=true, skip=true, options...) = begin
         request = near_request(; enabled)
         request["solver_options"]["formulation"] = formulation
         skip && (request["solver_options"]["near_correction_above_band"] = "skip")
+        merge!(request["solver_options"], Dict(String(key) => value for (key, value) in options))
         request["frequencies_hz"] = frequencies
         request
     end
-    solve(args...; options...) = mktemp() do _, io
-        redirect_stdout(() -> solve_request(requested(args...; options...); event_mode=true), io)
+    run(request) = mktemp() do _, io
+        redirect_stdout(() -> solve_request(request; event_mode=true), io)
         flush(io); seekstart(io)
-        [line["result"] for line in JSON.parse.(eachline(io)) if haskey(line, "result")]
+        results = [line["result"] for line in JSON.parse.(eachline(io)) if haskey(line, "result")]
+        @test [result["freq_hz"] for result in results] == request["frequencies_hz"]
+        results
     end
+    solve(args...; options...) = run(requested(args...; options...))
     pressure(result) = decoded(result, "bem_boundary_pressure")
+    applied(result) = result["diagnostics"]["near_correction"]["applied"]
     # 8 kHz is beyond the moments' band on this mesh: refused by default, see below.
     SKIP_BAND_PLAN[] = nothing
     low, high = solve([300.0, 8000.0])
     kept = SKIP_BAND_PLAN[].plan
-    @test kept.moments.k_max * maximum(kept.moments.reach) ≈ 4
-    @test low["diagnostics"]["near_correction"]["applied"] && !high["diagnostics"]["near_correction"]["applied"]
+    reach = maximum(kept.moments.reach)
+    @test kept.moments.k_max ≈ min(12 / reach, max(4 / reach, 37.0)) rtol = 1e-6
+    @test applied(low) && !applied(high)
+    # The next batch shares the plan, whatever its frequencies or formulation, and repeats its numbers.
+    @test pressure(only(solve([300.0]))) == pressure(low)
+    @test applied(only(solve([500.0], "complex_k")))
+    @test !applied(only(solve([8000.0])))
+    @test SKIP_BAND_PLAN[].plan === kept
+    # Another precision, symmetry, threshold or mesh never does, even with equal coordinates.
+    for change in ((precision="float32",), (symmetry="ground", ground_plane_min_clearance_m=0.0), (near_correction_separation=0.4,))
+        request = requested([300.0]; change...)
+        haskey(change, :symmetry) && (request["compiled_system"]["meshes"][1]["translation_m"] = [0.0, 0.01, 0.0])
+        before = SKIP_BAND_PLAN[].plan
+        @test applied(only(run(request)))
+        @test SKIP_BAND_PLAN[].plan !== before
+    end
+    other = requested([300.0]); other["compiled_system"]["meshes"][1]["scale_to_m"] = 0.5
+    run(other)
+    @test SKIP_BAND_PLAN[].plan !== kept
+    # A solve without skip mode frees it, and agrees.
     strict = only(solve([300.0]; skip=false))
+    @test SKIP_BAND_PLAN[] === nothing
     @test !haskey(strict["diagnostics"]["near_correction"], "applied")
     @test norm(pressure(low) - pressure(strict)) < 1e-6 * norm(pressure(strict))
     off_low, off_high = solve([300.0, 8000.0]; enabled=false, skip=false)
     @test norm(pressure(low) - pressure(off_low)) > 1e-3 * norm(pressure(low))
     @test pressure(high) == pressure(off_high)
-    # The next batch shares the plan, whatever its frequencies or formulation, and repeats its numbers.
-    @test pressure(only(solve([300.0]))) == pressure(low)
-    @test only(solve([500.0], "complex_k"))["diagnostics"]["near_correction"]["applied"]
-    @test SKIP_BAND_PLAN[].plan === kept
-    operators = requested([300.0, 8000.0], "burton_miller")
+    # A request wholly above the band prepares nothing.
+    above = only(solve([8000.0]))
+    @test SKIP_BAND_PLAN[] === nothing && !applied(above) && pressure(above) == pressure(off_high)
     direct = solve([300.0, 8000.0], "burton_miller")
-    operators["solver_options"]["burton_miller_assembly"] = "operator_matrices"
-    path, io = mktemp()
-    redirect_stdout(() -> solve_request(operators; event_mode=true), io); flush(io); seekstart(io)
-    separate = [line["result"] for line in JSON.parse.(eachline(io)) if haskey(line, "result")]; close(io)
+    separate = solve([300.0, 8000.0], "burton_miller"; burton_miller_assembly="operator_matrices")
     @test all(norm(pressure(a) - pressure(b)) < 1e-10 * norm(pressure(b)) for (a, b) in zip(direct, separate))
-    # Another mesh replaces it.
-    other = requested([300.0]); other["compiled_system"]["meshes"][1]["scale_to_m"] = 0.5
-    captured_result(other)
-    @test SKIP_BAND_PLAN[].plan !== kept
-    bad = requested([300.0]); bad["solver_options"]["near_correction_above_band"] = "ignore"
+    bad = requested([300.0]; near_correction_above_band="ignore")
     @test occursin("\"refuse\" or \"skip\"", message(() -> solve_request(bad)))
+    # One large panel does not end the correction before 2 kHz where the moments reach that far.
+    coarse, fine = (slab_mesh(n=1, L=size, g=0.005) for size in (0.15, 0.04))
+    limit(mesh) = BeatEngineCore.near_correction_static_skip_k(mesh, :off; separation=0.5, singular_closeness=0.3,
+        tier1_separation=0.1, tier1_closeness=0.15)
+    @test limit(coarse) == 37
+    @test limit(fine) > 60
     SKIP_BAND_PLAN[] = nothing
 end
 

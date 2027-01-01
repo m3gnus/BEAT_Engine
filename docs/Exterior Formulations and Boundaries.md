@@ -2,7 +2,7 @@
 
 These options apply to exterior compiled systems on the CPU backend with
 `burton_miller_assembly: "direct_system"` (the default). Every other
-combination is refused, except that `x_ground` also accepts `operator_matrices`. They work with `off`, `x` and `xy` symmetry; `ground`
+combination is refused, except that `x_ground` and `near_correction_above_band` also accept `operator_matrices`. They work with `off`, `x` and `xy` symmetry; `ground`
 and `x_ground` work with everything except a baffle.
 
 | solver option | default | meaning |
@@ -11,7 +11,7 @@ and `x_ground` work with everything except a baffle.
 | `complex_k_shift` | `0.005` | relative imaginary part of k; only with `complex_k` |
 | `boundary_admittance` | none | object of boundary ID to `rho c / Z`, a number or `[re, im]` |
 | `infinite_baffle_boundary_id` | none | the boundary that closes the horn's mouth |
-| `near_correction_above_band` | `refuse` | `skip` solves frequencies above the [static near correction](near-correction-static.md)'s range without it |
+| `near_correction_above_band` | `refuse` | with `near_correction_enabled`, `skip` solves frequencies above the [static near correction](near-correction-static.md)'s range without it |
 
 A worker lists the options it supports per backend under
 `exterior_bem_options`. The client refuses a request that uses one the worker

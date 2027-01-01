@@ -97,12 +97,15 @@ end
 
 near_correction_static_pair_count(plan::NearCorrectionStaticPlan) = length(plan.moments.selection.pairs)
 
-# Skip mode corrects k * reach up to this. Measured on a horn with a 5 mm wall, the standard
-# equation gains 1.3 dB at 140 Hz and 0.08 dB or less from k * reach = 3.8 on, while the
+# Skip mode corrects k * reach up to this. Measured on a 0.5 m horn with a 5 mm wall, the standard
+# equation gains 1.3 dB at 140 Hz and 0.08 dB or less from 2 kHz on (k * reach = 3.8), while the
 # moments double in size and take half as long again up to the real band's 12.
 const NEAR_STATIC_SKIP_BAND = 4.0
+# The gain depends on the body and its wall, not on the panels, so one large panel must not
+# end the correction early: it goes on to this |k| (2 kHz in air) where the real band allows.
+const NEAR_STATIC_SKIP_LEAST_K = 37.0
 
-"""The largest |k| skip mode corrects on `mesh` (`NEAR_STATIC_SKIP_BAND` over the longest pair), Inf without pairs."""
+"""The largest |k| skip mode corrects on `mesh`, Inf without pairs."""
 function near_correction_static_skip_k(mesh::BoundaryMesh, symmetry_mode; separation, singular_closeness, tier1_separation, tier1_closeness)
     selection = near_correction_static_selection(mesh, normalized_symmetry_mode(symmetry_mode);
         separation, singular_closeness, tier1_separation, tier1_closeness)
@@ -111,7 +114,7 @@ function near_correction_static_skip_k(mesh::BoundaryMesh, symmetry_mode; separa
         test, trial, _, _, _ = _near_static_pair_faces(mesh, selection, pair)
         maximum(norm(a - b) for a in test, b in trial)
     end
-    return NEAR_STATIC_SKIP_BAND / reach
+    return min(NEAR_STATIC_REAL_BAND_LIMIT / reach * (1 - 1.0e-9), max(NEAR_STATIC_SKIP_BAND / reach, NEAR_STATIC_SKIP_LEAST_K))
 end
 
 """The sorted trial faces excluded for `test_index` under transform `transform_index` (1 = identity)."""
@@ -454,7 +457,7 @@ Keys: `near_correction_enabled` (default false), `near_correction_scheme`
 (0.3). The tier 1 split (0.1 and 0.15) is fixed and reported in diagnostics;
 a smaller band limit pulls it down with it. `near_correction_above_band`
 ("refuse") refuses a request the moments cannot cover; "skip" corrects only
-frequencies with k * reach up to `NEAR_STATIC_SKIP_BAND` and solves the others
+low frequencies (`near_correction_static_skip_k`) and solves the others
 without the correction (exterior solves on the CPU).
 """
 function near_correction_static_options(options)

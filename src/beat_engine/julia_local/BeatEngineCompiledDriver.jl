@@ -1108,12 +1108,14 @@ end
 
 `k_max` is the largest |k| the assembly will use, computed in the solve's own
 precision exactly as each frequency's wavenumber is. With
-`near_correction_above_band: "skip"` the plan covers a fixed band, and the
-sweep leaves it out at higher frequencies.
+`near_correction_above_band: "skip"` the plan covers a fixed band and the sweep
+leaves it out at higher frequencies; a request with none inside the band gets
+the band's largest |k| instead of a plan.
 """
 function compiled_near_correction_static_plan(mesh::BoundaryMesh{T}, symmetry_mode, near_options, frequencies_hz, sound_speed::T; damping::Real=0) where {T<:AbstractFloat}
     isempty(frequencies_hz) && error("The static near correction needs at least one frequency.")
-    k_max = maximum(frequency -> near_correction_modulus((T(2pi) * T(frequency)) / sound_speed, damping), frequencies_hz)
+    moduli = [near_correction_modulus((T(2pi) * T(frequency)) / sound_speed, damping) for frequency in frequencies_hz]
+    k_max = maximum(moduli)
     thresholds = (
         separation=near_options.separation, singular_closeness=near_options.singular_closeness,
         tier1_separation=near_options.tier1_separation, tier1_closeness=near_options.tier1_closeness,
@@ -1122,12 +1124,13 @@ function compiled_near_correction_static_plan(mesh::BoundaryMesh{T}, symmetry_mo
         mesh, symmetry_mode; k_max=k_max, thresholds...)
     # Covering a fixed band makes the plan independent of the request's frequencies, so the
     # batches of one sweep share it and no result depends on which batch came first.
-    key = (mesh.vertices, mesh.faces, symmetry_mode, thresholds)
+    key = (T, mesh.vertices, mesh.faces, symmetry_mode, thresholds)
     return lock(SKIP_BAND_PLAN_LOCK) do
         cached = SKIP_BAND_PLAN[]
         cached !== nothing && isequal(cached.key, key) && return cached.plan
         SKIP_BAND_PLAN[] = nothing
         band_k = BeatEngineCore.near_correction_static_skip_k(mesh, symmetry_mode; thresholds...)
+        minimum(moduli) <= band_k || return Float64(band_k)
         plan = BeatEngineCore.build_near_correction_static_plan(
             mesh, symmetry_mode; k_max=isfinite(band_k) ? band_k : k_max, thresholds...)
         # An empty selection covers every frequency; its plan is built anew each time.
@@ -1258,11 +1261,13 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     near_damping = formulation === :complex_k ? complex_k_shift : zero(FloatType)
     near_options !== nothing && near_options.skip_above_band && backend != :cpu && error(
         "near_correction_above_band \"skip\" needs the CPU backend.")
-    near_static = near_options === nothing ? nothing : compiled_near_correction_static_plan(
+    near_skip = near_options !== nothing && near_options.skip_above_band
+    near_plan = near_options === nothing ? nothing : compiled_near_correction_static_plan(
         mesh, symmetry_mode, near_options, request["frequencies_hz"], sound_speed; damping=near_damping,
     )
+    near_static = near_plan isa Float64 ? nothing : near_plan
     # Frequencies above a skip-mode plan's band need the singular pairs it replaces.
-    full_singular_cache = near_static !== nothing && near_options.skip_above_band ?
+    full_singular_cache = near_static !== nothing && near_skip ?
         build_singular_correction_cache(mesh, singular_order) : nothing
     singular_cache = BeatEngineCore.near_correction_static_filter_singular_cache(
         full_singular_cache === nothing ? build_singular_correction_cache(mesh, singular_order) : full_singular_cache, near_static,
@@ -1744,7 +1749,9 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 ),
             )
             # Present only with the correction on, so results without it keep their bytes.
-            if near_static !== nothing
+            if near_plan isa Float64
+                diagnostics["near_correction"] = Dict{String,Any}("scheme" => "static", "k_max" => near_plan, "applied" => false)
+            elseif near_static !== nothing
                 diagnostics["near_correction"] = BeatEngineCore.near_correction_static_diagnostics(near_static)
                 full_singular_cache === nothing || (diagnostics["near_correction"]["applied"] = near_covered)
             end
@@ -2931,6 +2938,8 @@ function solve_request_impl(request; event_mode=false)
     cancel_path = get(request, "cancel_path", nothing)
     cancel_requested() = cancel_path !== nothing && isfile(String(cancel_path))
     cancel_requested() && return (cancelled=true, solved_count=0)
+    # A sweep's batches follow each other; another kind of solve has no use for the kept plan.
+    get(get(request, "solver_options", Dict()), "near_correction_above_band", "refuse") == "skip" || (SKIP_BAND_PLAN[] = nothing)
     system = request["compiled_system"]
     meshes = system["meshes"]
     regions = system["regions"]
