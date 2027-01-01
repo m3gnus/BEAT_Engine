@@ -27,14 +27,18 @@ struct BeatVerifiedSolveError <: Exception
     what::String
     relative_residuals::Vector{Float64}
     limit::Float64
+    advice::String
 end
+
+# A CPU request must also turn the option off, or it is refused.
+const _VERIFIED_CPU_ADVICE = "turn metal_verified_solve off and solve with bem_backend \"cpu\" and precision \"float64\"."
+const _VERIFIED_MESH_ADVICE = "Check the mesh for duplicate, inverted or nearly flat triangles, or $_VERIFIED_CPU_ADVICE"
 
 function Base.showerror(io::IO, failure::BeatVerifiedSolveError)
     print(io, "The verified Metal solve failed at $(failure.frequency_hz) Hz: ", failure.what)
     isempty(failure.relative_residuals) ||
         print(io, " Relative residual per drive: $(failure.relative_residuals); limit $(failure.limit).")
-    print(io, " No result was returned for this frequency. Solve it with bem_backend \"cpu\" and ",
-        "precision \"float64\", and check the mesh for duplicate, inverted or nearly flat triangles.")
+    print(io, " No result was returned for this frequency. ", failure.advice)
 end
 
 """The residual limit: 1e-5, or a smaller one from `BLAB_METAL_RESIDUAL_LIMIT`."""
@@ -110,7 +114,8 @@ only where they largely cancel, and throws from `BEAT_VERIFIED_COMBINED_LIMIT`.
 function beat_verified_combined_residuals(report, weights::AbstractMatrix; frequency::Real=NaN)
     (; defect, rhs) = report.verification
     limit = BEAT_VERIFIED_COMBINED_LIMIT
-    fail(what, residuals=Float64[]) = throw(BeatVerifiedSolveError(Float64(frequency), what, residuals, limit))
+    fail(what, residuals=Float64[]) = throw(BeatVerifiedSolveError(
+        Float64(frequency), what, residuals, limit, "To get a result, $_VERIFIED_CPU_ADVICE"))
     all(isfinite, weights) || fail("the driver network's velocities contain NaN or infinite values.")
     residuals = _verified_relative(defect * weights, ComplexF64.(rhs) * weights)
     all(residual -> residual < limit, residuals) ||
@@ -216,6 +221,15 @@ function _verified_pair_pass!(x, A, r, order, use_second::Bool)
     return moves
 end
 
+# Take over each drive whose new residual is smaller. Returns whether any was.
+function _verified_keep_better!(x, defect, residuals, trial, trial_defect, trial_residuals)
+    better = findall(trial_residuals .< residuals)
+    x[:, better] .= view(trial, :, better)
+    defect[:, better] .= view(trial_defect, :, better)
+    residuals[better] .= view(trial_residuals, better)
+    return !isempty(better)
+end
+
 """Adjust the last Float32 digits of drives just outside `limit`. Returns the stages that moved a value.
 
 `x`, `defect` and `residuals` are updated in place. A change counts only when a new full
@@ -238,12 +252,7 @@ function _verified_adjust_rounding!(A, b, x, defect, residuals, limit)
         moves == 0 && continue
         stages += 1
         trial_defect, trial_residuals = beat_verified_residual(A, b, trial)
-        for drive in axes(x, 2)
-            trial_residuals[drive] < residuals[drive] || continue
-            x[:, drive] .= view(trial, :, drive)
-            defect[:, drive] .= view(trial_defect, :, drive)
-            residuals[drive] = trial_residuals[drive]
-        end
+        _verified_keep_better!(x, defect, residuals, trial, trial_defect, trial_residuals)
     end
     return stages
 end
@@ -262,7 +271,8 @@ function beat_solve_verified_system(matrix::StridedMatrix{ComplexF32}, rhs::Stri
     n, drives = size(rhs)
     n > 0 && drives > 0 && size(matrix) == (n, n) ||
         throw(DimensionMismatch("a verified solve needs a square system and at least one drive"))
-    fail(what, residuals=Float64[]) = throw(BeatVerifiedSolveError(Float64(frequency), what, residuals, Float64(limit)))
+    fail(what, residuals=Float64[]) = throw(BeatVerifiedSolveError(
+        Float64(frequency), what, residuals, Float64(limit), _VERIFIED_MESH_ADVICE))
     _verified_all_finite(matrix) && _verified_all_finite(rhs) ||
         fail("the assembled system contains NaN or infinite values.")
     factorization = lu!(copy(matrix); check=false)
@@ -279,9 +289,10 @@ function beat_solve_verified_system(matrix::StridedMatrix{ComplexF32}, rhs::Stri
             residuals[drive] < limit && fill!(view(update, :, drive), 0)
         end
         ldiv!(factorization, update)
-        solution .+= update
-        defect, residuals = beat_verified_residual(matrix, rhs, solution)
+        trial = solution .+ update
+        trial_defect, trial_residuals = beat_verified_residual(matrix, rhs, trial)
         corrections += 1
+        _verified_keep_better!(solution, defect, residuals, trial, trial_defect, trial_residuals) || break
     end
     rounding_stages = missed(residuals) ? _verified_adjust_rounding!(matrix, rhs, solution, defect, residuals, limit) : 0
     missed(residuals) && fail("the residual is still above the limit after $corrections corrections.", residuals)

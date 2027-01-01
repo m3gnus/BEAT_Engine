@@ -78,6 +78,7 @@ using .BeatEngineCore
         @test missed isa core.BeatVerifiedSolveError && missed.limit == core.BEAT_VERIFIED_COMBINED_LIMIT == 1e-3
         @test only(missed.relative_residuals) ≈ 1e-2 rtol = 1e-2
         @test occursin("77.0 Hz", sprint(showerror, missed)) && occursin("nearly cancel", sprint(showerror, missed))
+        @test occursin("turn metal_verified_solve off", sprint(showerror, missed)) && !occursin("triangles", sprint(showerror, missed))
         @test occursin("velocities contain NaN", sprint(showerror, failure(report, ComplexF64[NaN 0 0; 1 0 0])))
     end
 
@@ -94,6 +95,14 @@ using .BeatEngineCore
         x, report = core.beat_solve_verified_system(A, b; frequency=1, limit=limit)
         @test report.verification.corrections + report.verification.rounding_stages >= 1
         @test all(independent(A, b, x) .< limit)
+    end
+
+    @testset "a worse or invalid correction is dropped per drive" begin
+        x, defect, residuals = zeros(ComplexF32, 2, 3), zeros(ComplexF64, 2, 3), [2e-5, 2e-5, 2e-5]
+        trial, trial_defect = ones(ComplexF32, 2, 3), ones(ComplexF64, 2, 3)
+        @test core._verified_keep_better!(x, defect, residuals, trial, trial_defect, [1e-5, 3e-5, NaN])
+        @test x == defect == [1 0 0; 1 0 0] && residuals == [1e-5, 2e-5, 2e-5]
+        @test !core._verified_keep_better!(x, defect, residuals, trial, trial_defect, [1e-5, 3e-5, NaN])
     end
 
     @testset "rounding adjustment" begin
@@ -122,6 +131,7 @@ using .BeatEngineCore
         @test missed isa core.BeatVerifiedSolveError
         text = sprint(showerror, missed)
         @test occursin("123.5 Hz", text) && occursin("limit 1.0e-12", text) && occursin("float64", text)
+        @test occursin("turn metal_verified_solve off", text) && occursin("triangles", text)
         @test length(missed.relative_residuals) == 2
         for bad in (NaN32, Inf32), target in (:matrix, :rhs)
             A2, b2 = copy(A), copy(b)
