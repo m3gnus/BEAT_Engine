@@ -70,6 +70,7 @@ if backend == "metal":
         "metal_large_panel_tests.jl",
         "metal_near_correction_routes_tests.jl",
         "metal_compiled_near_correction_tests.jl",
+        "metal_verified_solve_tests.jl",
         "metal_kernel_coverage_tests.jl",
         "metal_coupled_precompile_coverage_tests.jl",
     ):

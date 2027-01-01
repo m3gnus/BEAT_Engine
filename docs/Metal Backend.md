@@ -483,6 +483,29 @@ constant; an M1 Max should run the calibration script.
 `BLAB_METAL_PIPELINE` forces the choice either way, and each frequency reports
 `metal_pipeline`, `metal_pipeline_reason` and `metal_overlap_saving_model_s`.
 
+### Verified solve (opt-in)
+
+`solver_options.metal_verified_solve: true` checks every answer before it is
+returned. It is off by default, and results without it are unchanged. It needs
+an exterior request with `precision: "float32"` and `burton_miller_assembly:
+"direct_system"`; anything else is refused. A worker that supports it lists
+`metal_verified_solve` under `exterior_bem_options.metal`.
+
+Each frequency is solved with one Float32 LU, never GMRES. A separate Float64
+product of the stored system then gives each drive's relative residual,
+`||b - A p|| / ||b||`, which must be below 1e-5. A drive that misses gets at
+most two corrections from the same factors, then an adjustment of its last
+Float32 digits if it is within 1.3 times the limit. If it still misses, the
+request fails with the frequency, the residuals and what to do. No frequency is
+left out of a result.
+
+The residual proves that the stored system was solved. It does not measure
+errors made while assembling it.
+
+The `metal_verified_solve` diagnostic reports the limit, the residuals before
+and after correction, and the number of corrections and rounding stages.
+`BLAB_METAL_RESIDUAL_LIMIT` may set a smaller limit, never a larger one.
+
 ## FEM static condensation
 
 Coupled solves reduce the FEM interior onto the retained interface before
@@ -843,6 +866,7 @@ Normal application use does not require these environment variables.
 | `BLAB_METAL_ASSEMBLY_FIXED_SECONDS` | `0.016` | |
 | `BLAB_METAL_OVERLAP_COST_SECONDS` | `0.003` | |
 | `BLAB_METAL_OVERLAP_HOST_SLOWDOWN` | `0.1` | |
+| `BLAB_METAL_RESIDUAL_LIMIT` | `1e-5` | Limit of the opt-in [verified solve](#verified-solve-opt-in); only a smaller value is accepted. |
 | `BLAB_METAL_ATOMIC_SCATTER` | `1` | Diagnostic for `pair_atomic` only: `0` skips the atomic scatter to time the pair arithmetic (the operators are then wrong). |
 | `BLAB_COUPLED_STAGE_OVERLAP` | `auto` | Coupled solves: `auto` runs the FEM condensation on its own thread while the GPU assembles the BEM operators; `off` runs them in sequence; `on` forces the overlap on `beat_cpu` too. Needs more than one Julia thread. |
 | `BLAB_COUPLED_SWEEP_PIPELINE` | `auto` | Coupled sweeps: `auto` assembles the next frequency's BEM operators ahead when the run's own section times predict a saving (see [Coupled sweep pipeline](#coupled-sweep-pipeline)); `on` forces it from the second frequency, `off` never. Needs more than one Julia thread. |

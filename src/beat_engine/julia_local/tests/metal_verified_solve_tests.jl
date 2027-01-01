@@ -1,0 +1,121 @@
+# Run on Metal hardware under julia_metal (scripts/qualify_accelerator.py); unavailable hardware
+# must not certify this gate. The opt-in verified Metal solve through the worker's own entry point.
+# The dense solve itself is tested without a GPU in verified_solve_tests.jl.
+using Test, JSON, Base64, LinearAlgebra
+import Metal
+using BeatEngineCompiledMetalBundle
+const Bundle = BeatEngineCompiledMetalBundle
+
+@test Metal.functional()
+
+"""Solve through `solve_request`; the events, in order, and the exception that ended it, if any."""
+function run_request(request)
+    mktemp() do _, io
+        failure = redirect_stdout(io) do
+            try
+                Bundle.solve_request(JSON.parse(JSON.json(request)); event_mode=true)
+                nothing
+            catch exception
+                exception
+            end
+        end
+        flush(io)
+        seekstart(io)
+        events = [JSON.parse(line) for line in eachline(io) if !isempty(line)]
+        return [event["result"] for event in events if get(event, "type", nothing) == "result"], failure
+    end
+end
+
+function solve(request)
+    results, failure = run_request(request)
+    failure === nothing || throw(failure)
+    return results
+end
+
+function values(result)
+    out = ComplexF64[]
+    for quantity in result["quantities"]
+        v = quantity["values"]
+        type = Dict("complex64" => ComplexF32, "complex128" => ComplexF64)[v["dtype"]]
+        append!(out, ComplexF64.(reinterpret(type, base64decode(v["content_base64"]))))
+    end
+    return out
+end
+relative(a, b) = norm(a - b) / norm(b)
+
+const FREQUENCIES = [400.0, 900.0, 2000.0, 1300.0]
+
+"""The workload's quarter plate (symmetry xy) or the octahedron driver (off, x, xy)."""
+function plate_request(directory; verified=true, options...)
+    path = joinpath(directory, "plate.msh")
+    write(path, Bundle.workload_plate_mesh())
+    request = Bundle.representative_workload_request(path)
+    request["frequencies_hz"] = FREQUENCIES
+    merge!(request["solver_options"], Dict("bem_backend" => "metal"), Dict(String(k) => v for (k, v) in options))
+    verified && (request["solver_options"]["metal_verified_solve"] = true)
+    return request
+end
+
+mktempdir() do directory
+    @testset "verified results are complete, ordered and close to stock" begin
+        stock = solve(plate_request(directory; verified=false))
+        reference = solve(plate_request(directory; verified=false, bem_backend="cpu", precision="float64"))
+        sequential = withenv(() -> solve(plate_request(directory)), "BLAB_METAL_PIPELINE" => "0")
+        pipelined = withenv(() -> solve(plate_request(directory)), "BLAB_METAL_PIPELINE" => "1")
+        @test [r["freq_hz"] for r in sequential] == FREQUENCIES
+        @test [r["freq_hz"] for r in pipelined] == FREQUENCIES
+        for (a, b, s, r) in zip(sequential, pipelined, stock, reference)
+            @test all(isfinite, values(a))
+            @test values(a) == values(b)
+            @test relative(values(a), values(s)) < 1e-5
+            @test relative(values(a), values(r)) < 1e-3
+            checked = a["diagnostics"]["metal_verified_solve"]
+            @test checked["limit"] == 1e-5
+            @test all(<(1e-5), checked["returned_relative_residuals"])
+            @test a["diagnostics"]["dense_solve_method"] == "lu"
+            @test !haskey(s["diagnostics"], "metal_verified_solve")
+        end
+    end
+
+    @testset "a frequency that misses the limit ends the request" begin
+        # Far below what Float32 can hold, so every frequency misses.
+        for pipeline in ("0", "1")
+            results, failure = withenv(() -> run_request(plate_request(directory)),
+                "BLAB_METAL_RESIDUAL_LIMIT" => "1e-12", "BLAB_METAL_PIPELINE" => pipeline)
+            @test isempty(results)
+            @test failure isa Bundle.BeatEngineCore.BeatVerifiedSolveError
+            @test occursin("400.0 Hz", sprint(showerror, failure))
+        end
+        # The next request on the same worker is unaffected.
+        @test length(solve(plate_request(directory))) == length(FREQUENCIES)
+    end
+
+    @testset "refused combinations" begin
+        for (options, message) in (
+            ((; bem_backend="cpu"), "metal_verified_solve needs"),
+            ((; precision="float64"), "metal_verified_solve needs"),
+            ((; burton_miller_assembly="operator_matrices"), "metal_verified_solve needs"),
+            ((; metal_verified_solve="yes"), "must be true or false"),
+        )
+            results, failure = run_request(plate_request(directory; verified=false, metal_verified_solve=true, options...))
+            @test isempty(results) && occursin(message, sprint(showerror, failure))
+        end
+        results, failure = withenv(() -> run_request(plate_request(directory)), "BLAB_METAL_RESIDUAL_LIMIT" => "1e-3")
+        @test isempty(results) && occursin("BLAB_METAL_RESIDUAL_LIMIT", sprint(showerror, failure))
+    end
+
+    @testset "driver networks use the same checked columns" begin
+        for symmetry in ("off", "x", "xy")
+            path = joinpath(directory, "driver-$symmetry.msh")
+            write(path, Bundle.workload_transducer_mesh(symmetry))
+            request = Bundle.transducer_workload_request(path, symmetry; precision="float32")
+            request["solver_options"]["bem_backend"] = "metal"
+            stock = solve(request)
+            request["solver_options"]["metal_verified_solve"] = true
+            for (a, s) in zip(solve(request), stock)
+                @test relative(values(a), values(s)) < 1e-5
+                @test all(<(1e-5), a["diagnostics"]["metal_verified_solve"]["returned_relative_residuals"])
+            end
+        end
+    end
+end

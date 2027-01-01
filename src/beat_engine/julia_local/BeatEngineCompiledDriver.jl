@@ -935,20 +935,20 @@ function assemble_exterior_direct_metal(
     return system, (time_ns() - started) / 1.0e9
 end
 
-function solve_exterior_direct_metal_system(system; sweep_state=nothing, frequency=NaN)
+function solve_exterior_direct_metal_system(system; sweep_state=nothing, frequency=NaN, verified::Bool=false)
     # Metal.jl has no GPU LU, so the host reads the shared buffers in place and
     # one factorization serves every column.
     started = time_ns()
-    pressure, report = solve_metal_burton_miller_system_with_report(
-        system; sweep_state=sweep_state, frequency=frequency,
-    )
+    pressure, report = verified ?
+        BeatEngineCore.solve_metal_burton_miller_system_verified(system; frequency=frequency) :
+        solve_metal_burton_miller_system_with_report(system; sweep_state=sweep_state, frequency=frequency)
     pressures = [copy(column) for column in eachcol(pressure)]
     return pressures, (time_ns() - started) / 1.0e9, report
 end
 
 function solve_exterior_direct_metal(
     mesh, p1_space, dp0_space, neumann_values, wavenumber, rule;
-    sweep_state=nothing, frequency=NaN, kwargs...,
+    sweep_state=nothing, frequency=NaN, verified::Bool=false, kwargs...,
 )
     system = nothing
     try
@@ -956,7 +956,7 @@ function solve_exterior_direct_metal(
             mesh, p1_space, dp0_space, neumann_values, wavenumber, rule; kwargs...,
         )
         pressures, solve_s, report = solve_exterior_direct_metal_system(
-            system; sweep_state=sweep_state, frequency=frequency,
+            system; sweep_state=sweep_state, frequency=frequency, verified=verified,
         )
         return pressures, assembly_s, solve_s, report
     finally
@@ -1022,8 +1022,16 @@ function exterior_metal_field_output_batch(outputs, points_by_output::Dict{Strin
     return (; point_sets, indices)
 end
 
+"""`solver_options.metal_verified_solve`: the checked Metal solve, off by default."""
+function metal_verified_solve_option(options)
+    verified = get(options, "metal_verified_solve", false)
+    verified isa Bool || error("solver_options.metal_verified_solve must be true or false.")
+    return verified
+end
+
 # Only exterior requests read these, and ignoring one would answer another question.
 function refuse_exterior_bem_options(options)
+    metal_verified_solve_option(options) && error("metal_verified_solve requires an exterior system.")
     get(options, "complex_k_shift", nothing) === nothing || error("complex_k_shift requires an exterior system.")
     formulation = BeatEngineCore.beat_cpu_formulation(get(options, "formulation", "burton_miller"))
     formulation === :burton_miller || error("The $formulation formulation requires an exterior system.")
@@ -1185,6 +1193,14 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     # four-operator path, and the effective mode is reported either way.
     direct_metal_assembly = backend == :metal && requested_assembly == "direct_system" &&
         metal_direct_assembly_available()
+    metal_verified = metal_verified_solve_option(options)
+    metal_verified && !(direct_metal_assembly && FloatType === Float32) && error(
+        "metal_verified_solve needs bem_backend \"metal\", precision \"float32\" and burton_miller_assembly " *
+        "\"direct_system\", with the default BLAB_METAL assembly, singular and regular kernel modes. " *
+        "Change those settings or turn metal_verified_solve off.",
+    )
+    # Read before any assembly, so that a wrong limit fails the request at once.
+    metal_verified && BeatEngineCore.beat_verified_residual_limit()
     near_options = BeatEngineCore.near_correction_static_options(options)
     near_options === nothing || BeatEngineCore.require_near_correction_static_backend(backend)
     assembly_mode = direct_cpu_assembly || direct_cuda_assembly || direct_metal_assembly ? "direct_system" : "operator_matrices"
@@ -1333,7 +1349,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     # `metal_sweep_overlap_plan`. The producer builds exactly what the
     # sequential branch below builds, from the same inputs.
     frequencies_hz = request["frequencies_hz"]
-    dense_sweep_state = direct_metal_assembly &&
+    dense_sweep_state = direct_metal_assembly && !metal_verified &&
                         beat_dense_solve_plan(p1_space.global_dof_count, length(excitations)).method === :gmres ?
                         BeatEngineCore.BeatDenseSweepState(FloatType) : nothing
     metal_fused_kwargs = (
@@ -1347,6 +1363,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     overlap_plan = direct_metal_assembly ? metal_sweep_overlap_plan(
         p1_space.global_dof_count, length(excitations), symmetry_mode;
         frequency_count=length(frequencies_hz),
+        method=metal_verified ? :lu : BeatEngineCore.beat_dense_solve_method(),
     ) : nothing
     metal_pipeline = overlap_plan !== nothing && overlap_plan.enabled
     produce_metal_system = function (index)
@@ -1505,7 +1522,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 )
                 assembly_s = produced.assembly_s
                 pressures, solve_s, dense_solve_report = solve_exterior_direct_metal_system(
-                    current_metal_system; sweep_state=dense_sweep_state, frequency=frequency_hz,
+                    current_metal_system; sweep_state=dense_sweep_state, frequency=frequency_hz, verified=metal_verified,
                 )
                 metal_solve_method = dense_solve_report.method
                 release_metal_burton_miller_system!(current_metal_system)
@@ -1513,7 +1530,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
             elseif direct_metal_assembly
                 pressures, assembly_s, solve_s, dense_solve_report = solve_exterior_direct_metal(
                     mesh, p1_space, dp0_space, neumann_values, wavenumber, rule; metal_fused_kwargs...,
-                    sweep_state=dense_sweep_state, frequency=frequency_hz, large_panels=large_panels,
+                    sweep_state=dense_sweep_state, frequency=frequency_hz, large_panels=large_panels, verified=metal_verified,
                 )
                 metal_solve_method = dense_solve_report.method
             else
@@ -1716,6 +1733,8 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
             # Present only with the correction on, so results without it keep their bytes.
             near_static === nothing ||
                 (diagnostics["near_correction"] = BeatEngineCore.near_correction_static_diagnostics(near_static))
+            metal_verified &&
+                (diagnostics["metal_verified_solve"] = BeatEngineCore.beat_verified_solve_diagnostics(dense_solve_report))
             if has_transducers
                 diagnostics["exterior_lumped_network"] = Dict(
                     "termination" => "shorted", "precision" => "float64",

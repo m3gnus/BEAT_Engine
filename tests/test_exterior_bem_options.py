@@ -146,6 +146,21 @@ def test_option_needs_an_advertising_worker(ready, name, options):
         negotiate_submission(ready, request, "solve")
 
 
+def test_verified_metal_solve_needs_an_advertising_metal_worker(ready):
+    ready["backends"]["metal"] = {"available": True}
+    request, _ = tube_request(metal_verified_solve=True, bem_backend="metal", precision="float32")
+    negotiate_submission(ready, request, "solve")
+    on_cpu = copy.deepcopy(request)
+    on_cpu["solver_options"]["bem_backend"] = "cpu"
+    with pytest.raises(WorkerCompatibilityError, match="metal_verified_solve"):
+        negotiate_submission(ready, on_cpu, "solve")
+    ready["exterior_bem_options"].pop("metal")
+    with pytest.raises(WorkerCompatibilityError, match="metal_verified_solve"):
+        negotiate_submission(ready, request, "solve")
+    request["solver_options"]["metal_verified_solve"] = False
+    negotiate_submission(ready, request, "solve")
+
+
 def test_default_formulation_still_works_with_older_workers(ready):
     ready.pop("exterior_bem_options")
     request, _ = tube_request(formulation="burton_miller", boundary_admittance={})
@@ -173,6 +188,7 @@ def test_malformed_capability_is_rejected(ready, damage):
         ({"infinite_baffle_boundary_id": "boundary:mouth", "symmetry": "x_ground"}, "ground plane"),
         ({"infinite_baffle_boundary_id": "boundary:none"}, "unknown boundary"),
         ({"infinite_baffle_boundary_id": "boundary:source"}, "cannot also be"),
+        ({"metal_verified_solve": 1}, "must be true or false"),
     ],
 )
 def test_invalid_options_fail_before_reaching_a_worker(options, message):

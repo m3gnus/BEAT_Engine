@@ -65,7 +65,7 @@ function metal_host_signatures()
     end
     add(core.scatter_metal_sparse_to_dense!, (shared(ComplexF32, 2), sparse_scatter);
         alpha=ComplexF32, add=Bool)
-    add(core.metal_sweep_overlap_plan, (Int, Int, Symbol); frequency_count=Int)
+    add(core.metal_sweep_overlap_plan, (Int, Int, Symbol); frequency_count=Int, method=Symbol)
     add(core.metal_sweep_assembly_lookahead, (Int, Int, Int, Type{Float32}))
     add(core.take_sweep_assembly!, (core.SweepAssemblyPipeline, Int))
     add(solve_exterior_direct_metal_system, (system,))

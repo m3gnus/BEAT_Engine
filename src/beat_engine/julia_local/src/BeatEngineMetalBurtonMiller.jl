@@ -918,6 +918,19 @@ function solve_metal_burton_miller_system_with_report(
     )
 end
 
+"""
+    solve_metal_burton_miller_system_verified(system; frequency)
+
+`solve_metal_burton_miller_system_with_report` through `beat_solve_verified_system`:
+always the dense LU, and a pressure only if every drive passes the Float64 residual limit.
+"""
+function solve_metal_burton_miller_system_verified(system; frequency::Real=NaN)
+    eltype(system.matrix) === ComplexF32 || error("The verified Metal solve needs a Float32 system.")
+    host = metal_host_burton_miller_system(system)
+    # The host arrays may alias buffers that only the device arrays keep alive.
+    return GC.@preserve system host beat_solve_verified_system(host.matrix, host.rhs; frequency=frequency)
+end
+
 function solve_metal_burton_miller_system(system; method::Symbol=beat_dense_solve_method())
     pressure, _ = solve_metal_burton_miller_system_with_report(system; method=method)
     return pressure
