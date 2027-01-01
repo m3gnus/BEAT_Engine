@@ -124,16 +124,39 @@ mktempdir() do directory
     end
 
     @testset "a frequency that misses the limit ends the request" begin
-        # Far below what Float32 can hold, so every frequency misses.
+        # Below the rounding of the Float64 product itself, so every frequency misses.
         for pipeline in ("0", "1")
             results, failure = withenv(() -> run_request(plate_request(directory)),
-                "BLAB_METAL_RESIDUAL_LIMIT" => "1e-12", "BLAB_METAL_PIPELINE" => pipeline)
+                "BLAB_METAL_RESIDUAL_LIMIT" => "1e-17", "BLAB_METAL_PIPELINE" => pipeline)
             @test isempty(results)
             @test failure isa Bundle.BeatEngineCore.BeatVerifiedSolveError
             @test occursin("400.0 Hz", sprint(showerror, failure))
         end
         # The next request on the same worker is unaffected.
         @test length(solve(plate_request(directory))) == length(FREQUENCIES)
+    end
+
+    @testset "a pressure refined in Float64 reaches every output" begin
+        # Below what a Float32 pressure can reach, so every frequency needs the Float64 steps.
+        driver = joinpath(directory, "driver.msh")
+        write(driver, Bundle.workload_transducer_mesh("x"))
+        network = Bundle.transducer_workload_request(driver, "x"; precision="float32")
+        merge!(network["solver_options"], Dict("bem_backend" => "metal", "metal_verified_solve" => true))
+        for request in (plate_request(directory), network), pipeline in ("0", "1")
+            withenv("BLAB_METAL_PIPELINE" => pipeline) do
+                ordinary = solve(request)
+                refined = withenv(() -> solve(request), "BLAB_METAL_RESIDUAL_LIMIT" => "1e-10")
+                for (a, o) in zip(refined, ordinary)
+                    checked = a["diagnostics"]["metal_verified_solve"]
+                    @test relative(values(a), values(o)) < 1e-5
+                    @test checked["float64_steps"] >= 1
+                    @test all(<(1e-10), checked["returned_relative_residuals"])
+                    @test any(>(1e-10), checked["float32_copy_relative_residuals"])
+                    @test !haskey(o["diagnostics"]["metal_verified_solve"], "float64_steps")
+                    request === network && @test all(<(1e-10), checked["combined_relative_residuals"])
+                end
+            end
+        end
     end
 
     @testset "an output that is not finite ends the request" begin
