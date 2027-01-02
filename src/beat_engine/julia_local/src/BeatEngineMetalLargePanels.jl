@@ -12,6 +12,9 @@
 # which assumes the regular correction reached them. With the touching pairs on the
 # GPU (BeatEngineMetalDuffy.jl) they are skipped. The static near correction's pairs are
 # skipped, by the same bitmap the fused kernels read.
+#
+# The reciprocal tiles have their own kernels for this, which serve both directions of a pair at
+# once (`panel_blocks` in BeatEngineMetalReciprocalKernels.jl). They read the tables built here.
 
 # One launch stays below this many point pairs, and so does one command buffer of the tiles'
 # corrections. A chunk can be all large panels.
@@ -139,35 +142,6 @@ function _launch_metal_large_panel_kernels!(blocks, packed, cache, gather_tables
     return nothing
 end
 
-# The same corrections for the tile pair (i, j) of the reciprocal tiles, into their scratch
-# (`blocks`, seen as Float32). One pass per direction, or one for both on a tile paired with itself.
-# `queued` is the point pairs in the open command buffer, kept over the tile pairs; the other tile
-# launches have few and are not counted.
-function _launch_metal_large_panel_tile!(blocks, packed, cache, gather, tables::MetalLargePanelTables, k, transforms, i::Int, j::Int,
-                                         queued::Base.RefValue{Float64}=Ref(0.0))
-    tile, element_count = gather.chunk_size, length(cache.element_indices)
-    range(index) = ((index - 1) * tile + 1):min(index * tile, element_count)
-    tile_x, tile_y = _metal_atomic_tile()
-    for (tests, trials, mode) in (i == j ? ((range(i), range(i), 2),) : ((range(i), range(j), 0), (range(j), range(i), 1)))
-        for (span_start, span_count, test_start, test_count) in _metal_large_panel_spans(tables, first(trials), length(trials), tests),
-            (pair_offsets, singular_trial_indices, skip_mode, signs...) in transforms
-            points(start, count) = Float64(sum(@view tables.point_counts[start:(start + count - 1)]))
-            submit, queued[] = _metal_queue_points(queued[], points(span_start, span_count) * points(test_start, test_count),
-                _METAL_LARGE_PANEL_LAUNCH_POINT_PAIRS)
-            submit && Metal.flush!(Metal.global_queue(Metal.device()))
-            Metal.@metal threads=(tile_x, tile_y) groups=(cld(test_count, tile_x), cld(span_count, tile_y)) _metal_large_panel_tile_kernel!(
-                blocks, tables.points4, tables.coords4, tables.offsets, packed.normals4, cache.areas, packed.curls4,
-                cache.faces, gather.elements,
-                Int32(first(tests) - 1), Int32(first(trials) - 1), Int32(test_start - first(tests)), Int32(test_count),
-                Int32(span_start - first(trials)), Int32(span_count), Int32(tile), Int32(mode),
-                k, inv(k), Int32(cache.face_count), pair_offsets, singular_trial_indices,
-                _metal_large_panel_skip_mode(tables, skip_mode), signs...,
-            )
-        end
-    end
-    return nothing
-end
-
 # Adds `sign` times the sum over one pair of point ranges to the block accumulators.
 @inline function _metal_large_panel_range_sum(acc, context, points4, coords4, test_start, test_stop, trial_start, trial_stop, sign)
     k, inv_four_pi, jac_scale, test_nx, test_ny, test_nz, trial_nx, trial_ny, trial_nz, trial_signs,
@@ -267,50 +241,5 @@ function _metal_large_panel_blocks_kernel!(
     _metal_add_block!(blocks, base, pair_stride, Int32(9), lhs_im)
     _metal_add_block!(blocks, base, pair_stride, Int32(18), rhs_re)
     _metal_add_block!(blocks, base, pair_stride, Int32(21), rhs_im)
-    return nothing
-end
-
-# `_metal_large_panel_blocks_kernel!` for a pair of reciprocal tiles. `mode` 0 has the test panels in
-# tile A, 1 in tile B, 2 pairs a tile with itself. The scratch is laid out as in
-# BeatEngineMetalReciprocalKernels.jl: the pair (test in A, trial in B) keeps its forward value, and the
-# pair with the panels exchanged its reverse value, in the same four floats.
-function _metal_large_panel_tile_kernel!(
-    blocks, points4, coords4, offsets, normals4, areas, curls4, faces, elements,
-    tests_before::Int32, trials_before::Int32, test_offset::Int32, test_count::Int32, trial_offset::Int32, trial_count::Int32,
-    tile::Int32, mode::Int32, k, inverse_k, face_count::Int32, pair_offsets, singular_trial_indices, skip_mode,
-    trial_sign_x, trial_sign_y, trial_sign_z, trial_curl_sign_x, trial_curl_sign_y, trial_curl_sign_z,
-)
-    position = thread_position_in_grid_2d()
-    (Int32(position.x) > test_count || Int32(position.y) > trial_count) && return nothing
-    test_local = Int32(position.x) + test_offset - Int32(1)
-    trial_local = Int32(position.y) + trial_offset - Int32(1)
-    @inbounds test_index = Int32(elements[tests_before + test_local + Int32(1)])
-    @inbounds trial_index = Int32(elements[trials_before + trial_local + Int32(1)])
-    ranges = _metal_large_panel_ranges(offsets, test_index), _metal_large_panel_ranges(offsets, trial_index)
-    _metal_large_panel_is_small(ranges) && return nothing
-    _metal_pair_is_skipped(faces, face_count, test_index, trial_index, pair_offsets, singular_trial_indices, skip_mode) && return nothing
-    lhs_re, lhs_im, rhs_re, rhs_im = _metal_large_panel_pair_correction(
-        points4, coords4, ranges, normals4, areas, curls4, test_index, trial_index, k, inverse_k,
-        trial_sign_x, trial_sign_y, trial_sign_z, trial_curl_sign_x, trial_curl_sign_y, trial_curl_sign_z)
-    reversed = mode == Int32(1) || (mode == Int32(2) && test_local > trial_local)
-    row, column = reversed ? (trial_local, test_local) : (test_local, trial_local)
-    first_float = Int32(4) * (row + tile * column) + (reversed ? Int32(3) : Int32(1))
-    slot_stride = Int32(4) * tile * tile
-    # Matrix blocks are column-major in (test, trial) corners; the reverse value is stored transposed.
-    test_step, trial_step = reversed ? (Int32(3), Int32(1)) : (Int32(1), Int32(3))
-    trial_corner = Int32(0)
-    while trial_corner < Int32(3)
-        test_corner = Int32(0)
-        while test_corner < Int32(3)
-            entry = first_float + slot_stride * (test_step * test_corner + trial_step * trial_corner)
-            component = Int32(3) * trial_corner + test_corner + Int32(1)
-            @inbounds blocks[entry] += lhs_re[component]
-            @inbounds blocks[entry + Int32(1)] += lhs_im[component]
-            test_corner += Int32(1)
-        end
-        @inbounds blocks[first_float + slot_stride * (Int32(9) + trial_corner)] += rhs_re[trial_corner + Int32(1)]
-        @inbounds blocks[first_float + slot_stride * (Int32(9) + trial_corner) + Int32(1)] += rhs_im[trial_corner + Int32(1)]
-        trial_corner += Int32(1)
-    end
     return nothing
 end

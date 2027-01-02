@@ -116,6 +116,68 @@ ENV["BLAB_BEAT_LARGE_PANEL_KH"] = "6"
     release_metal_regular_assembly_cache!(cache)
 end
 
+# The assembly's own list: the identity, then each image.
+panel_transforms(cache) = Any[(cache.vertex_offsets, cache.incident_elements, Int32(0), 1f0, 1f0, 1f0, 1f0, 1f0, 1f0);
+    [(c.pair_offsets, c.trial_indices, Int32(1), Float32.(x.signs)..., Float32.(x.determinant .* x.signs)...)
+     for (x, c) in zip(cache.image_transforms, cache.image_singular_caches)]]
+
+"""One tile pair's corrections alone: (re and im forward, re and im reverse) x panel of A x panel of B x slot."""
+function tile_correction(cache, gather, panel_tables, k, transforms, i, j; driven=true, queued=Ref(0.0))
+    tile, kernels = gather.chunk_size, Core_._metal_tile_kernels_for(Metal.device())
+    blocks = Metal.MtlArray(fill(Core_._metal_float4(0f0, 0f0, 0f0, 0f0), 12 * tile^2))
+    Core_._launch_metal_large_panel_tile!(Metal.global_queue(Metal.device()), driven ? kernels.driven_panels : kernels.quiet_panels,
+        blocks, Core_._metal_packed_pair_tables_for(cache), cache, gather, panel_tables, k, transforms, i, j, queued)
+    Metal.synchronize()
+    return reshape(collect(reinterpret(Float32, Array(blocks))), 4, tile, tile, 12)
+end
+
+"""The stock kernel's corrections with the trial panels in tile `j`, as test panel x trial panel x slot."""
+function stock_correction(cache, gather, panel_tables, k, transforms, j)
+    tile, count = gather.chunk_size, length(cache.element_indices)
+    blocks = Metal.zeros(Float32, 24 * count * tile)
+    Core_._launch_metal_large_panel_kernels!(blocks, Core_._metal_packed_pair_tables_for(cache), cache, gather, panel_tables, k, transforms,
+        (j - 1) * tile + 1, min(tile, count - (j - 1) * tile), Int32(count * tile), Core_._metal_atomic_tile()...)
+    Metal.synchronize()
+    x = reshape(Array(blocks), count, tile, 24)
+    return complex.(x[:, :, [1:9; 19:21]], x[:, :, [10:18; 22:24]])
+end
+
+@testset "the tiles' corrections are the stock kernel's, pair by pair: $mode" for mode in (:off, :x, :xy, :ground, :x_ground)
+    s = large_panel_setup(mode)
+    cache, tile = metal_cache(s), 100
+    gather, transforms = Core_._metal_reciprocal_tables_for(cache, tile).gather, panel_transforms(cache)
+    tiles, count = gather.chunk_count, length(cache.element_indices)
+    @test tiles > 1 && count % tile != 0
+    for (number, k) in enumerate(large_panel_wavenumbers(s)), host_touching in (true, false)
+        plan = large_panel_plan(LargePanelRules(s.mesh, 4), k)
+        @test length(unique(plan.panel_orders)) > 2 || number == 2
+        tables = Core_._metal_large_panel_tables(plan, s.rule, cache.element_indices; host_touching)
+        stock = [stock_correction(cache, gather, tables, k, transforms, j) for j in 1:tiles]
+        # Matrix and right-hand-side slots differ in size, so each has its own scale.
+        largest(slots) = maximum(maximum(abs, x[:, :, slots]) for x in stock)
+        scale = reshape([fill(largest(1:9), 9); fill(largest(10:12), 3)], 1, 1, 12)
+        panels(i) = ((i - 1) * tile + 1):min(i * tile, count)
+        for i in 1:tiles, j in i:tiles
+            driven, quiet = (tile_correction(cache, gather, tables, k, transforms, i, j; driven) for driven in (true, false))
+            na, nb = length(panels(i)), length(panels(j))
+            forward, reverse = (complex.(driven[2c - 1, 1:na, 1:nb, :], driven[2c, 1:na, 1:nb, :]) for c in 1:2)
+            # The reverse matrix block is stored transposed.
+            want = permutedims(stock[i][panels(j), 1:na, :], (2, 1, 3))[:, :, [1, 4, 7, 2, 5, 8, 3, 6, 9, 10, 11, 12]]
+            # On the diagonal a pair is stored once, with the lower-numbered panel as the test panel of `forward`.
+            used(a, b) = i != j || a <= b
+            mask = [used(a, b) for a in 1:na, b in 1:nb]
+            @test maximum(abs, mask .* (forward .- stock[j][panels(i), 1:nb, :]) ./ scale) < 1e-5
+            @test maximum(abs, mask .* (reverse .- want) ./ scale) < 1e-5
+            @test all(iszero, .!mask .* forward) && all(iszero, .!mask .* reverse)
+            # Without a source the right-hand-side slots are left alone.
+            @test all(iszero, quiet[:, :, :, 10:12])
+            @test maximum(abs, quiet[:, :, :, 1:9] .- driven[:, :, :, 1:9]) < 1e-5 * scale[1]
+        end
+        Core_._release_metal_large_panel_tables!(tables)
+    end
+    release_metal_regular_assembly_cache!(cache)
+end
+
 @testset "the finer rules go to the tile pairs with a large panel, and split launches change nothing" begin
     s = large_panel_setup(:x)
     cache, k = metal_cache(s), first(large_panel_wavenumbers(s))
@@ -125,15 +187,8 @@ end
     large(tile) = any(!=(0), plan.panel_orders[((tile - 1) * 32 + 1):(tile * 32)])
     with, without = findall(large, 1:gather.chunk_count), findall(!large, 1:gather.chunk_count)
     @test length(with) > 1 && !isempty(without)
-    image = only(cache.image_singular_caches)
-    transforms = Any[(cache.vertex_offsets, cache.incident_elements, Int32(0), 1f0, 1f0, 1f0, 1f0, 1f0, 1f0),
-        (image.pair_offsets, image.trial_indices, Int32(1), -1f0, 1f0, 1f0, 1f0, -1f0, -1f0)]
-    function scratch(panel_tables, i, j)
-        blocks = Metal.zeros(Float32, 48 * 32^2)
-        Core_._launch_metal_large_panel_tile!(blocks, Core_._metal_packed_pair_tables_for(cache), cache, gather, panel_tables, k, transforms, i, j)
-        Metal.synchronize()
-        return Array(blocks)
-    end
+    transforms = panel_transforms(cache)
+    scratch(panel_tables, i, j; kwargs...) = tile_correction(cache, gather, panel_tables, k, transforms, i, j; kwargs...)
     # Only scheduling sees these inflated costs; both launches use the same points.
     counts = fill(10_000, length(cache.element_indices))
     split = Core_.MetalLargePanelTables(tables.points4, tables.coords4, tables.offsets, counts, sum(counts), true)
@@ -147,6 +202,10 @@ end
         @test scratch(split, i, j) == expected
     end
     @test iszero(scratch(tables, without[1], without[end]))
+    # A launch serves both directions and evaluates each pair of points once, so it counts once.
+    queued, points = Ref(0.0), tile -> sum(tables.point_counts[((tile - 1) * 32 + 1):(tile * 32)])
+    scratch(tables, with[1], with[2]; queued)
+    @test queued[] == length(transforms) * points(with[1]) * points(with[2])
     Core_._release_metal_large_panel_tables!(tables)
     release_metal_regular_assembly_cache!(cache)
 end

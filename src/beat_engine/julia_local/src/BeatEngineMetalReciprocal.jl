@@ -7,8 +7,8 @@
 # node, writes both directions in one pass. Any other pair of tiles gathers each direction
 # separately, and the right-hand side only where a tile has a source.
 #
-# That holds for the base rule. The corrections of large panels are still evaluated once per
-# direction, by `_metal_large_panel_tile_kernel!` (BeatEngineMetalLargePanels.jl).
+# The corrections of large panels (BeatEngineMetalLargePanels.jl) are evaluated once for both
+# directions too, by kernels of the same source.
 #
 # The singular pass, symmetry weights and identity blocks are the stock ones. Sums are
 # taken in another order than in the stock kernels, so the results differ by rounding.
@@ -91,6 +91,8 @@ struct MetalTileKernels
     quiet_image::MTL.MTLComputePipelineState
     driven_identity::MTL.MTLComputePipelineState
     driven_image::MTL.MTLComputePipelineState
+    quiet_panels::MTL.MTLComputePipelineState
+    driven_panels::MTL.MTLComputePipelineState
     gather_matrix::MTL.MTLComputePipelineState
     gather_rhs::MTL.MTLComputePipelineState
     gather_both::MTL.MTLComputePipelineState
@@ -218,6 +220,38 @@ end
 _metal_tile_launch!(queue, pipeline, width::Int, height::Int, arguments...) =
     _metal_source_launch!(queue, pipeline, (width, height), _METAL_RECIPROCAL_GROUP, arguments...)
 
+# The tile pair (i, j) for one symmetry transform. Only the right-hand-side gather reads `drive_count`.
+function _metal_tile_config(cache::MetalRegularAssemblyCache, packed, gather, k::Float32, i::Int, j::Int, skip, add::Bool, signs;
+                            drive_count::Int=0)
+    tile, nodes = gather.chunk_size, gather.chunk_node_offsets
+    return _MetalTileConfig(tile, (i - 1) * tile, (j - 1) * tile, cache.face_count, skip, add, k, inv(k), signs, packed.rule,
+        nodes[i] - 1, nodes[j] - 1, cache.p1_dof_count, drive_count, cache.dp0_dof_count)
+end
+
+# Adds the corrections of large panels to the scratch of the tile pair (i, j), both directions at
+# once. `queued` is the point pairs in the open command buffer, kept over the tile pairs. A pair
+# of points counts once, as it is evaluated once; of a tile paired with itself the kernel skips
+# nearly half of them. The other tile launches have few and are not counted.
+function _launch_metal_large_panel_tile!(queue, pipeline, blocks, packed, cache::MetalRegularAssemblyCache, gather,
+                                         tables, k::Float32, transforms, i::Int, j::Int,
+                                         queued::Base.RefValue{Float64}=Ref(0.0))
+    tile = gather.chunk_size
+    a, b = (((index - 1) * tile + 1):min(index * tile, cache.face_count) for index in (i, j))
+    points(start, count) = Float64(sum(@view tables.point_counts[start:(start + count - 1)]))
+    for (b_start, b_count, a_start, a_count) in _metal_large_panel_spans(tables, first(b), length(b), a),
+        (offsets, trials, skip, signs...) in transforms
+        submit, queued[] = _metal_queue_points(queued[], points(a_start, a_count) * points(b_start, b_count),
+            _METAL_LARGE_PANEL_LAUNCH_POINT_PAIRS)
+        submit && Metal.flush!(queue)
+        config = _metal_tile_config(cache, packed, gather, k, i, j, _metal_large_panel_skip_mode(tables, skip), true, signs)
+        _metal_tile_launch!(queue, pipeline, a_count, b_count,
+            blocks, tables.points4, packed.normals4, cache.areas, packed.curls4, cache.faces,
+            gather.elements, offsets, trials, config, tables.coords4, tables.offsets,
+            (UInt32(a_start - first(a)), UInt32(b_start - first(b))))
+    end
+    return nothing
+end
+
 """Assemble the regular pairs into `lhs` and `rhs_partial` with reciprocal tiles.
 
 `transforms` is `_launch_metal_fused_pair_kernels!`'s. `q_values` is the host copy of the
@@ -239,45 +273,38 @@ function _launch_metal_reciprocal_tiles!(lhs, rhs_partial, q_neumann, q_values, 
     # A finer rule always has more points than the base rule.
     large = [panel_tables !== nothing && any(!=(cache.rule_count), view(panel_tables.point_counts, ((i - 1) * tile + 1):min(i * tile, face_count)))
              for i in 1:tile_count]
-    block_floats = panel_tables === nothing ? nothing : reinterpret(Float32, blocks)
     queued = Ref(0.0)
-    try
-        for i in 1:tile_count, j in i:tile_count
-            a0, b0 = (i - 1) * tile, (j - 1) * tile
-            a_panels, b_panels = min(tile, face_count - a0), min(tile, face_count - b0)
-            a_nodes, b_nodes = nodes[i + 1] - nodes[i], nodes[j + 1] - nodes[j]
-            source = driven[i] || driven[j]
-            both = !source && tables.disjoint[i, j]
-            local config
-            for (index, (offsets, trials, skip, signs...)) in enumerate(transforms)
-                config = _MetalTileConfig(tile, a0, b0, face_count, skip, index > 1, k, inv(k), signs, packed.rule,
-                    nodes[i] - 1, nodes[j] - 1, cache.p1_dof_count, size(q_neumann, 2), cache.dp0_dof_count)
-                pipeline = source ? (index == 1 ? kernels.driven_identity : kernels.driven_image) :
-                           (index == 1 ? kernels.quiet_identity : kernels.quiet_image)
-                _metal_tile_launch!(queue, pipeline, a_panels, b_panels,
-                    blocks, packed.points4, packed.normals4, cache.areas, packed.curls4, cache.faces,
-                    gather.elements, offsets, trials, config)
-            end
-            if large[i] || large[j]
-                _launch_metal_large_panel_tile!(block_floats, packed, cache, gather, panel_tables, k, transforms, i, j, queued)
-            end
-            if both
-                _metal_tile_launch!(queue, kernels.gather_both, a_nodes, b_nodes,
-                    blocks, lhs, gather.chunk_nodes, tables.rows, tables.columns, config)
-                continue
-            end
-            for reverse in UInt32(0):UInt32(i != j)
-                _metal_tile_launch!(queue, kernels.gather_matrix, a_nodes, b_nodes,
-                    blocks, lhs, gather.chunk_nodes, gather.inc_offsets, gather.inc_packed, config, reverse)
-                driven[reverse == 0 ? j : i] || continue
-                _metal_tile_launch!(queue, kernels.gather_rhs, reverse == 0 ? a_nodes : b_nodes, reverse == 0 ? b_panels : a_panels,
-                    blocks, rhs_partial, gather.chunk_nodes, gather.inc_offsets, gather.inc_packed, config, reverse,
-                    gather.elements, cache.element_dp0_dofs, q_neumann)
-            end
+    for i in 1:tile_count, j in i:tile_count
+        a_panels, b_panels = min(tile, face_count - (i - 1) * tile), min(tile, face_count - (j - 1) * tile)
+        a_nodes, b_nodes = nodes[i + 1] - nodes[i], nodes[j + 1] - nodes[j]
+        source = driven[i] || driven[j]
+        both = !source && tables.disjoint[i, j]
+        local config
+        for (index, (offsets, trials, skip, signs...)) in enumerate(transforms)
+            config = _metal_tile_config(cache, packed, gather, k, i, j, skip, index > 1, signs; drive_count=size(q_neumann, 2))
+            pipeline = source ? (index == 1 ? kernels.driven_identity : kernels.driven_image) :
+                       (index == 1 ? kernels.quiet_identity : kernels.quiet_image)
+            _metal_tile_launch!(queue, pipeline, a_panels, b_panels,
+                blocks, packed.points4, packed.normals4, cache.areas, packed.curls4, cache.faces,
+                gather.elements, offsets, trials, config)
         end
-    finally
-        # Drops this view only; the scratch itself is the caller's.
-        block_floats === nothing || Metal.unsafe_free!(block_floats)
+        if large[i] || large[j]
+            _launch_metal_large_panel_tile!(queue, source ? kernels.driven_panels : kernels.quiet_panels,
+                blocks, packed, cache, gather, panel_tables, k, transforms, i, j, queued)
+        end
+        if both
+            _metal_tile_launch!(queue, kernels.gather_both, a_nodes, b_nodes,
+                blocks, lhs, gather.chunk_nodes, tables.rows, tables.columns, config)
+            continue
+        end
+        for reverse in UInt32(0):UInt32(i != j)
+            _metal_tile_launch!(queue, kernels.gather_matrix, a_nodes, b_nodes,
+                blocks, lhs, gather.chunk_nodes, gather.inc_offsets, gather.inc_packed, config, reverse)
+            driven[reverse == 0 ? j : i] || continue
+            _metal_tile_launch!(queue, kernels.gather_rhs, reverse == 0 ? a_nodes : b_nodes, reverse == 0 ? b_panels : a_panels,
+                blocks, rhs_partial, gather.chunk_nodes, gather.inc_offsets, gather.inc_packed, config, reverse,
+                gather.elements, cache.element_dp0_dofs, q_neumann)
+        end
     end
     return nothing
 end

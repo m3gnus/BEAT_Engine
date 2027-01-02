@@ -156,7 +156,6 @@ end
     @test any(signature -> signature[1] === core._metal_fast_field_outputs_kernel!, observed)
     @test any(signature -> signature[1] === core._metal_fast_field_outputs_reduce_kernel!, observed)
     @test any(signature -> signature[1] === core._metal_large_panel_blocks_kernel!, observed)
-    @test any(signature -> signature[1] === core._metal_large_panel_tile_kernel!, observed)
     if "--generate" in ARGS
         path = joinpath(dirname(pathof(Bundle)), "MetalKernelSignatures.jl")
         write_metal_signatures(path, observed)
