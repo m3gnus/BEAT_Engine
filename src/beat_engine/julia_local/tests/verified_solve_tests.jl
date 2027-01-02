@@ -203,11 +203,172 @@ using .BeatEngineCore
         end
     end
 
-    @testset "overlap plan counts the LU" begin
+    @testset "GMRES" begin
+        # Diagonally dominant enough for GMRES, yet no answer is exact in Float32.
+        gmres_system(n) = ComplexF32[(i == j) * (1 + 0.3 * sin(i)) + complex(sin(0.3i * j), cos(0.7i + j)) / 6n for i in 1:n, j in 1:n]
+        A, b = gmres_system(400), hcat(wave(400, 2), zeros(ComplexF32, 400))
+        direct, lu = core.beat_solve_verified_system(A, b; frequency=1000, method=:lu)
+        solve(; options...) = core.beat_solve_verified_system(A, b; frequency=1000, method=:gmres, options...)
+        untouched = copy(A)
+
+        @testset "agrees with the LU" begin
+            x, report = solve()
+            @test report.method === :gmres && !report.fell_back && report.fallback_reason === nothing
+            @test lu.method === :lu && isempty(lu.iterations)
+            @test A == untouched
+            for drive in 1:2
+                @test norm(x[:, drive] - direct[:, drive]) < 1e-5 * norm(direct[:, drive])
+            end
+            @test iszero(x[:, 3]) && report.iterations[3] == 0
+            @test all(>(0), report.iterations[1:2])
+            @test report.verification.returned_residuals ≈ [independent(A, b[:, 1:2], x[:, 1:2]); 0] rtol = 1e-6
+            diagnostics = core.beat_verified_solve_diagnostics(report)
+            @test haskey(diagnostics, "gmres_relative_residuals") && !haskey(diagnostics, "lu_relative_residuals")
+            @test haskey(core.beat_verified_solve_diagnostics(lu), "lu_relative_residuals")
+            @test !haskey(core.beat_verified_solve_diagnostics(lu), "gmres_relative_residuals")
+            @test core.beat_dense_solve_diagnostics(report)["dense_solve_method"] == "gmres"
+        end
+
+        @testset "only the drives that miss are corrected" begin
+            # The first solve of drive 2 is spoiled. Its correction runs the real GMRES.
+            calls = 0
+            function spoiled(x, matrix, rhs; options...)
+                calls += 1
+                result = core.beat_gmres!(x, matrix, rhs; options...)
+                calls == 2 && (x .*= 1.001f0)
+                return result
+            end
+            x, report = solve(; gmres! =spoiled)
+            plain, _ = solve()
+            checked = report.verification
+            @test report.method === :gmres && checked.corrections == 1 && calls == 4
+            @test checked.initial_residuals[2] > 1e-4 && all(<(1e-5), checked.returned_residuals)
+            @test x[:, 1] == plain[:, 1]
+            @test norm(x[:, 2] - direct[:, 2]) < 1e-5 * norm(direct[:, 2])
+        end
+
+        @testset "a wrong answer falls back" begin
+            converged(iterations) = core.BeatGmresResult{Float32}(true, iterations, 0f0, :converged)
+            wrong(x, matrix, rhs; options...) = (fill!(x, 1); converged(3))
+            broken(x, matrix, rhs; options...) = (fill!(x, NaN32); converged(3))
+            for gmres! in (wrong, broken)
+                x, report = @test_logs (:warn, r"falling back") solve(; gmres!)
+                @test x == direct
+                @test report.method === :lu && report.fell_back && report.fallback_reason === :residual_check
+                @test report.verification.returned_residuals == lu.verification.returned_residuals
+                diagnostics = core.beat_verified_solve_diagnostics(report)
+                @test haskey(diagnostics, "lu_relative_residuals") && haskey(diagnostics, "gmres_corrections")
+                @test length(diagnostics["gmres_relative_residuals"]) == 3
+                @test occursin("Float64 residual limit", core.describe_dense_solve(report))
+            end
+        end
+
+        @testset "a stall falls back" begin
+            withenv("BLAB_BEAT_GMRES_MAX_ITERATIONS" => "2") do
+                x, report = @test_logs (:warn, r"falling back") solve()
+                @test x == direct && report.fell_back && report.fallback_reason === :iteration_limit
+                @test report.iterations == [2]
+                @test isempty(core.beat_verified_solve_diagnostics(report)["gmres_relative_residuals"])
+            end
+            # A stall in the correction, here at a limit that Float32 cannot reach.
+            x, report = @test_logs (:warn, r"falling back") solve(; limit=1e-10)
+            @test report.fell_back && report.verification.float64_steps >= 1
+            @test all(<(1e-10), report.verification.returned_residuals)
+        end
+
+        @testset "only the LU refuses" begin
+            # Condition number far beyond the Float32 factors, so both methods miss.
+            S = nearly_singular(300, 1e-9)
+            failure = try
+                core.beat_solve_verified_system(S, wave(300, 1); frequency=77, method=:gmres)
+            catch exception
+                exception
+            end
+            @test failure isa core.BeatVerifiedSolveError && occursin("77.0 Hz", sprint(showerror, failure))
+            @test occursin("Float64 steps", sprint(showerror, failure))
+        end
+
+        @testset "combined drivers" begin
+            weights = ComplexF64[1 1; 0.5 -1; 0 2]
+            x, report = solve(; combination=solution -> (@test(size(solution) == size(b)); weights))
+            @test report.method === :gmres
+            @test all(<(1e-3), core.beat_verified_combined_residuals(report, weights))
+            # Drive 2 is drive 1 but for a little: their difference keeps the error and loses the signal.
+            near = hcat(b[:, 1], b[:, 1] .* (1 + 1f-4))
+            difference = ComplexF64[1; -1;;]
+            nudged(x, matrix, rhs; options...) = (r = core.beat_gmres!(x, matrix, rhs; options...); x .+= 3f-6 * x[1] .* (rhs[2] == near[2, 1]); r)
+            cancelling(; options...) = core.beat_solve_verified_system(A, near; frequency=1000, method=:gmres, gmres! =nudged, options...)
+            _, alone = cancelling()
+            @test alone.method === :gmres && alone.verification.corrections == 0
+            @test_throws core.BeatVerifiedSolveError core.beat_verified_combined_residuals(alone, difference)
+            _, together = @test_logs (:warn, r"falling back") cancelling(; combination=_ -> difference)
+            @test together.method === :lu && together.fallback_reason === :combined_residual
+            # Weights that are not finite are the caller's to report, after the LU.
+            _, bad = @test_logs (:warn, r"falling back") solve(; combination=_ -> fill(NaN + 0im, 3, 1))
+            @test bad.fallback_reason === :combined_residual
+        end
+
+        @testset "warm starts" begin
+            state = core.BeatDenseSweepState(Float32)
+            _, cold = solve(; sweep_state=state)
+            @test !any(cold.warm_start_used) && length(state.solutions) == 1
+            x, warm = solve(; sweep_state=state)
+            @test warm.warm_start_used == [true, true, false]
+            @test sum(warm.iterations) < sum(cold.iterations) / 2
+            @test norm(x - direct) < 1e-5 * norm(direct)
+            # A rejected answer never enters the history: what the LU returned does.
+            wrong(x, matrix, rhs; options...) = (fill!(x, 1); core.BeatGmresResult{Float32}(true, 1, 0f0, :converged))
+            solve(; sweep_state=state, gmres! =wrong)
+            @test state.solutions[end] == direct && state.fallback_frequency == 1000
+            # A bad history costs iterations, not accuracy.
+            foreach(solution -> fill!(solution, 1f6), state.solutions)
+            x, report = solve(; sweep_state=state)
+            @test norm(x - direct) < 1e-5 * norm(direct) && report.method === :gmres
+            # A refused system leaves no trace either.
+            count = length(state.solutions)
+            @test_throws core.BeatVerifiedSolveError core.beat_solve_verified_system(nearly_singular(400, 1e-9), b;
+                frequency=1, method=:gmres, sweep_state=state)
+            @test length(state.solutions) == count
+            # A Float64 answer enters as its Float32 copy.
+            refined, _ = solve(; sweep_state=state, limit=1e-10)
+            @test eltype(refined) === ComplexF64 && state.solutions[end] == ComplexF32.(refined)
+        end
+
+        @testset "choice of method" begin
+            plan(n, drives=1; method=:auto) = core.beat_verified_solve_plan(n, drives; method).method
+            @test plan(4573) === :lu && plan(4573, 2) === :lu
+            @test plan(5724) === :gmres && plan(9040) === :gmres
+            @test plan(5724, 4) === :lu
+            @test plan(9040; method=:lu) === :lu && plan(100; method=:gmres) === :gmres
+            withenv("BLAB_BEAT_DENSE_SOLVE" => nothing, "BLAB_BEAT_GMRES_MODEL_ITERATIONS" => "0.01") do
+                # A model that always prefers GMRES, so that the fallback memory decides.
+                state = core.BeatDenseSweepState(Float32)
+                automatic(frequency; options...) =
+                    last(core.beat_solve_verified_system(A, b; frequency, sweep_state=state, options...))
+                withenv("BLAB_BEAT_GMRES_BUDGET" => "1e-9") do
+                    @test automatic(1000).fallback_reason === :iteration_budget
+                end
+                withenv("BLAB_BEAT_GMRES_BUDGET" => "1e9", "BLAB_BEAT_GMRES_TIME_CEILING" => "1e9") do
+                    near = automatic(1200)
+                    @test near.method === :lu && !near.fell_back && near.plan.reason === :recent_fallback
+                    @test automatic(2000).method === :gmres
+                end
+            end
+            withenv("BLAB_BEAT_DENSE_SOLVE" => "gmres") do
+                @test last(core.beat_solve_verified_system(A, b; frequency=1)).method === :gmres
+            end
+        end
+    end
+
+    @testset "overlap plan counts the chosen solve" begin
         n = 6000
-        auto = metal_sweep_overlap_plan(n, 1, :off; frequency_count=10, threads=4, setting="", method=:gmres)
-        lu = metal_sweep_overlap_plan(n, 1, :off; frequency_count=10, threads=4, setting="", method=:lu)
-        @test lu.solve_model_s == core.beat_dense_lu_seconds(n, 1)
-        @test auto.solve_model_s == core.beat_gmres_seconds(n, 1)
+        overlap(; options...) = metal_sweep_overlap_plan(n, 1, :off; frequency_count=10, threads=4, setting="", options...)
+        @test overlap(method=:lu).solve_model_s == core.beat_dense_lu_seconds(n, 1)
+        @test overlap(method=:gmres).solve_model_s == core.beat_gmres_seconds(n, 1)
+        for method in (:lu, :gmres)
+            checked = core.beat_verified_solve_plan(n, 1; method)
+            expected = method === :lu ? checked.lu_model_seconds : checked.gmres_model_seconds
+            @test overlap(solve=checked).solve_model_s == expected > overlap(; method).solve_model_s
+        end
     end
 end

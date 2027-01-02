@@ -935,12 +935,15 @@ function assemble_exterior_direct_metal(
     return system, (time_ns() - started) / 1.0e9
 end
 
-function solve_exterior_direct_metal_system(system; sweep_state=nothing, frequency=NaN, verified::Bool=false)
+function solve_exterior_direct_metal_system(
+    system; sweep_state=nothing, frequency=NaN, verified::Bool=false, combination=nothing,
+)
     # Metal.jl has no GPU LU, so the host reads the shared buffers in place and
     # one factorization serves every column.
     started = time_ns()
     pressure, report = verified ?
-        BeatEngineCore.solve_metal_burton_miller_system_verified(system; frequency=frequency) :
+        BeatEngineCore.solve_metal_burton_miller_system_verified(
+            system; sweep_state=sweep_state, frequency=frequency, combination=combination) :
         solve_metal_burton_miller_system_with_report(system; sweep_state=sweep_state, frequency=frequency)
     pressures = [copy(column) for column in eachcol(pressure)]
     return pressures, (time_ns() - started) / 1.0e9, report
@@ -948,7 +951,7 @@ end
 
 function solve_exterior_direct_metal(
     mesh, p1_space, dp0_space, neumann_values, wavenumber, rule;
-    sweep_state=nothing, frequency=NaN, verified::Bool=false, kwargs...,
+    sweep_state=nothing, frequency=NaN, verified::Bool=false, combination=nothing, kwargs...,
 )
     system = nothing
     try
@@ -956,7 +959,7 @@ function solve_exterior_direct_metal(
             mesh, p1_space, dp0_space, neumann_values, wavenumber, rule; kwargs...,
         )
         pressures, solve_s, report = solve_exterior_direct_metal_system(
-            system; sweep_state=sweep_state, frequency=frequency, verified=verified,
+            system; sweep_state=sweep_state, frequency=frequency, verified=verified, combination=combination,
         )
         return pressures, assembly_s, solve_s, report
     finally
@@ -1401,8 +1404,9 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     # `metal_sweep_overlap_plan`. The producer builds exactly what the
     # sequential branch below builds, from the same inputs.
     frequencies_hz = request["frequencies_hz"]
-    dense_sweep_state = direct_metal_assembly && !metal_verified &&
-                        beat_dense_solve_plan(p1_space.global_dof_count, length(excitations)).method === :gmres ?
+    metal_solve_plan = (metal_verified ? BeatEngineCore.beat_verified_solve_plan : beat_dense_solve_plan)(
+        p1_space.global_dof_count, length(excitations))
+    dense_sweep_state = direct_metal_assembly && metal_solve_plan.method === :gmres ?
                         BeatEngineCore.BeatDenseSweepState(FloatType) : nothing
     metal_fused_kwargs = (
         device_cache=device_cache,
@@ -1417,7 +1421,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     overlap_plan = direct_metal_assembly ? metal_sweep_overlap_plan(
         p1_space.global_dof_count, length(excitations), symmetry_mode;
         frequency_count=length(frequencies_hz),
-        method=metal_verified ? :lu : BeatEngineCore.beat_dense_solve_method(),
+        solve=metal_solve_plan,
     ) : nothing
     metal_pipeline = overlap_plan !== nothing && overlap_plan.enabled
     produce_metal_system = function (index)
@@ -1532,6 +1536,14 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
             neumann_values = has_transducers ?
                 exterior_basis_neumann_values(mesh, excitations, density, omega, lumped.operators) :
                 [exterior_neumann(mesh, excitation, density, omega) for excitation in excitations]
+            solve_network(p) = solve_exterior_lumped_network(
+                transpose(lumped.force) * p, lumped.transducers, excitations, port_objects, excitation_port_ids,
+                2pi * Float64(raw_frequency), Float64(unbounded_region["density_kg_per_m3"]),
+                Float64(unbounded_region["sound_speed_m_per_s"]),
+                reference_voltage,
+            )
+            # The checked solve tests the combined drivers while it can still solve again.
+            network_velocity = metal_verified && has_transducers ? p -> solve_network(p).velocity : nothing
             operators = nothing
             metal_solve_method = :lu
             exterior_rhs = nothing
@@ -1582,6 +1594,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 assembly_s = produced.assembly_s
                 pressures, solve_s, dense_solve_report = solve_exterior_direct_metal_system(
                     current_metal_system; sweep_state=dense_sweep_state, frequency=frequency_hz, verified=metal_verified,
+                    combination=network_velocity,
                 )
                 metal_solve_method = dense_solve_report.method
                 release_metal_burton_miller_system!(current_metal_system)
@@ -1590,6 +1603,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 pressures, assembly_s, solve_s, dense_solve_report = solve_exterior_direct_metal(
                     mesh, p1_space, dp0_space, neumann_values, wavenumber, rule; metal_fused_kwargs...,
                     sweep_state=dense_sweep_state, frequency=frequency_hz, large_panels=large_panels, verified=metal_verified,
+                    combination=network_velocity,
                 )
                 metal_solve_method = dense_solve_report.method
             else
@@ -1652,13 +1666,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
                 network_started = time_ns()
                 p = hcat(basis_pressures...)
                 q = hcat(neumann_values...)
-                z = transpose(lumped.force) * p
-                network_solution = solve_exterior_lumped_network(
-                    z, lumped.transducers, excitations, port_objects, excitation_port_ids,
-                    2pi * Float64(raw_frequency), Float64(unbounded_region["density_kg_per_m3"]),
-                    Float64(unbounded_region["sound_speed_m_per_s"]),
-                    reference_voltage,
-                )
+                network_solution = solve_network(p)
                 metal_verified && (combined_residuals = BeatEngineCore.beat_verified_combined_residuals(
                     dense_solve_report, network_solution.velocity; frequency=frequency_hz))
                 pressures = collect(eachcol(p * network_solution.velocity))

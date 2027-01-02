@@ -65,13 +65,18 @@ function metal_host_signatures()
     end
     add(core.scatter_metal_sparse_to_dense!, (shared(ComplexF32, 2), sparse_scatter);
         alpha=ComplexF32, add=Bool)
-    add(core.metal_sweep_overlap_plan, (Int, Int, Symbol); frequency_count=Int, method=Symbol)
+    add(core.metal_sweep_overlap_plan, (Int, Int, Symbol); frequency_count=Int,
+        solve=Base.return_types(core.beat_dense_solve_plan, (Int, Int))[1])
     add(core.metal_sweep_assembly_lookahead, (Int, Int, Int, Type{Float32}))
     add(core.take_sweep_assembly!, (core.SweepAssemblyPipeline, Int))
     add(solve_exterior_direct_metal_system, (system,))
     # The opt-in verified solve. Its dense part runs in `precompile_verified_solve_workload`.
-    add(solve_exterior_direct_metal_system, (system,); sweep_state=Nothing, frequency=Float32, verified=Bool)
-    add(core.solve_metal_burton_miller_system_verified, (system,); frequency=Float32)
+    for state in (Nothing, core.BeatDenseSweepState{Float32})
+        add(solve_exterior_direct_metal_system, (system,);
+            sweep_state=state, frequency=Float32, verified=Bool, combination=Nothing)
+        add(core.solve_metal_burton_miller_system_verified, (system,);
+            sweep_state=state, frequency=Float32, combination=Nothing)
+    end
     tile_scratch = private(NTuple{4,VecElement{Float32}}, 1)
     add(core._metal_reciprocal_tile_size, (regular, Int, Nothing))
     add(core._metal_reciprocal_tables_for, (regular, Int))
@@ -135,7 +140,8 @@ function metal_host_signatures()
     return signatures
 end
 
-# Run the verified solve's host work on a small system: an accepted answer, a zero drive, and
+# Run the verified solve's host work on a small system: an accepted answer from each method,
+# a GMRES answer that the LU replaces, a zero drive, and
 # a limit no answer can meet, which takes the corrections and the error message. The
 # last digits are adjusted only near the limit, so that step is called directly.
 function precompile_verified_solve_workload()
@@ -146,6 +152,13 @@ function precompile_verified_solve_workload()
     pressure, report = core.beat_solve_verified_system(A, b; frequency=1f3)
     core.beat_dense_solve_diagnostics(report)
     core.beat_verified_solve_diagnostics(report)
+    state = core.BeatDenseSweepState(Float32)
+    for (frequency, limit) in ((1f3, 1e-5), (1.1f3, 1e-7), (1.2f3, 1e-12))
+        _, checked = core.beat_solve_verified_system(A, b; frequency, limit, method=:gmres, sweep_state=state,
+            combination=solution -> ones(ComplexF64, 2, 1))
+        core.beat_dense_solve_diagnostics(checked)
+        core.beat_verified_solve_diagnostics(checked)
+    end
     defect, residuals = core.beat_verified_residual(A, b, pressure)
     core._verified_adjust_rounding!(A, b, pressure, defect, residuals, residuals[1])
     # Below what Float32 can reach: the answer is refined and returned in Float64.

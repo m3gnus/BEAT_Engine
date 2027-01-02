@@ -92,7 +92,7 @@ end
 Whether a Metal sweep overlaps assembly with the solve, and why. `reason` is
 `:single_thread` or `:single_frequency` when it cannot help, `:override` when
 `BLAB_METAL_PIPELINE` decided (`0` off, anything else on), and `:model` when the
-modelled saving did. The modelled times are returned either way, for
+modelled saving did. `solve` is the plan whose cost counts. The modelled times are returned either way, for
 diagnostics.
 """
 function metal_sweep_overlap_plan(
@@ -103,9 +103,9 @@ function metal_sweep_overlap_plan(
     threads::Integer=Threads.nthreads(),
     setting::AbstractString=get(ENV, METAL_PIPELINE_ENV, ""),
     method::Symbol=beat_dense_solve_method(),
+    solve=beat_dense_solve_plan(dof_count, max(1, drive_count); method=method),
 )
     assembly_s = metal_fused_assembly_seconds(dof_count, symmetry_reduction_factor(symmetry_mode))
-    solve = beat_dense_solve_plan(dof_count, max(1, drive_count); method=method)
     solve_s = solve.method === :gmres ? solve.gmres_model_seconds : solve.lu_model_seconds
     saving_s = sweep_overlap_saving_seconds(assembly_s, solve_s)
     setting = strip(setting)

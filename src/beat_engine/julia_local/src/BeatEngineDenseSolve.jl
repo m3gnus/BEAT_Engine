@@ -397,8 +397,11 @@ was forced, `:model` when the cost model chose it.
 """
 function beat_dense_solve_plan(n::Integer, drive_count::Integer=1;
                                method::Symbol=beat_dense_solve_method())
-    lu_seconds = beat_dense_lu_seconds(n, drive_count)
-    gmres_seconds = beat_gmres_seconds(n, drive_count)
+    return _beat_cheaper_solve(n, drive_count, method,
+                               beat_dense_lu_seconds(n, drive_count), beat_gmres_seconds(n, drive_count))
+end
+
+function _beat_cheaper_solve(n, drive_count, method::Symbol, lu_seconds, gmres_seconds)
     if method === :auto
         chosen = gmres_seconds < lu_seconds ? :gmres : :lu
         reason = :model
@@ -509,6 +512,9 @@ overtakes the matvec well inside the useful range (see
 `BEAT_GMRES_TIME_CEILING`). The partial solution is kept -- the caller verifies
 the true residual and may find it converged anyway.
 
+`max_cycles` ends the run after that many restart cycles, whatever the residual, with the
+reason `:cycle_limit`. It is for a caller that checks the residual itself, more accurately.
+
 `deadline_ns` is an absolute deadline from Julia's monotonic `time_ns()` clock.
 It takes precedence over `deadline_seconds` and lets a caller share one deadline
 across multiple drives rather than restarting the clock for each one.
@@ -524,6 +530,7 @@ function beat_gmres!(x::AbstractVector{Complex{T}},
                      tolerance::Real=_beat_gmres_tolerance(T),
                      max_iterations::Integer=_beat_gmres_max_iterations(size(matrix, 1)),
                      restart::Integer=_beat_gmres_restart(),
+                     max_cycles::Integer=typemax(Int),
                      krylov_type::Type=beat_gmres_krylov_type(),
                      reorthogonalize::Symbol=beat_gmres_reorthogonalization(),
                      preconditioner::Union{Nothing,AbstractVector{Complex{T}}}=nothing,
@@ -562,6 +569,7 @@ function beat_gmres!(x::AbstractVector{Complex{T}},
     basis = Vector{Vector{W}}()
     total_iterations = 0
     previous_relative = T(Inf)
+    cycles = 0
 
     while total_iterations < max_iterations
         # True residual of the current iterate. This is the quantity the
@@ -653,14 +661,16 @@ function beat_gmres!(x::AbstractVector{Complex{T}},
         # when it is not -- the caller verifies the true residual and may still
         # find it converged.
         _beat_gmres_update!(x, basis, hessenberg, rhs_small, used)
-        out_of_time && break
+        cycles += 1
+        (out_of_time || cycles >= max_cycles) && break
     end
 
     copyto!(residual, b)
     mul!(residual, matrix, x, -one(Complex{T}), one(Complex{T}))
     relative = T(norm(residual) / b_norm)
     converged = relative <= tol
-    reason = converged ? :converged : out_of_time ? :deadline : :iteration_limit
+    reason = converged ? :converged : out_of_time ? :deadline :
+             total_iterations >= max_iterations ? :iteration_limit : :cycle_limit
     return BeatGmresResult{T}(converged, total_iterations, relative, reason)
 end
 
@@ -948,6 +958,73 @@ function _beat_record_sweep!(state, frequency, solution, fell_back)
     return nothing
 end
 
+# What one frequency's GMRES may still spend, shared by every drive.
+# `budget` is the initial matvec allowance, or nothing when GMRES was forced.
+mutable struct _BeatGmresAllowance
+    const budget::Union{Nothing,Int}
+    const ceiling::Int
+    const deadline_ns::UInt64
+    remaining::Int
+end
+
+function _beat_gmres_allowance(plan, n::Integer, drive_count::Integer, started::UInt64)
+    ceiling = _beat_gmres_max_iterations(n)
+    plan.reason === :model || return _BeatGmresAllowance(nothing, ceiling, UInt64(0), typemax(Int))
+    budget = beat_gmres_iteration_budget(n, drive_count)
+    # Both budgets are shared across drives and apply only to auto routing.
+    # History must not remove the calibrated bound on orthogonalization.
+    time_allowance = _beat_env_float(BEAT_GMRES_TIME_CEILING_ENV, BEAT_GMRES_TIME_CEILING_DEFAULT) *
+                     beat_dense_lu_seconds(n, drive_count)
+    deadline_ns = started + UInt64(max(1, round(Int, time_allowance * 1e9)))
+    return _BeatGmresAllowance(budget, ceiling, deadline_ns, budget)
+end
+
+# GMRES on every column of `solution` from its present value, until one stops early.
+# `fallback_reason` is then the reason, otherwise nothing. Reaching a caller's
+# `max_cycles` is not a failure: that caller checks the residual itself.
+function _beat_gmres_columns!(solution, matrix, rhs::AbstractMatrix{Complex{T}}, allowance;
+                              preconditioner, tolerance, max_cycles::Integer=typemax(Int),
+                              gmres!::G=beat_gmres!) where {T<:AbstractFloat,G}
+    iterations, residuals, termination_reasons = Int[], T[], Symbol[]
+    fallback_reason = nothing
+    limited = allowance.budget !== nothing
+    for drive in axes(rhs, 2)
+        if limited && allowance.remaining <= 0
+            fallback_reason = :iteration_budget
+            break
+        end
+        if allowance.deadline_ns > 0 && time_ns() >= allowance.deadline_ns
+            fallback_reason = :deadline
+            break
+        end
+        shared_budget_limited = limited && allowance.remaining <= allowance.ceiling
+        result = gmres!(view(solution, :, drive), matrix, Vector{Complex{T}}(view(rhs, :, drive));
+                        preconditioner=preconditioner,
+                        tolerance=tolerance,
+                        max_iterations=min(allowance.ceiling, allowance.remaining),
+                        max_cycles=max_cycles,
+                        deadline_ns=allowance.deadline_ns)
+        push!(iterations, result.iterations)
+        push!(residuals, result.relative_residual)
+        push!(termination_reasons, result.reason)
+        allowance.remaining -= result.iterations
+        if !result.converged && result.reason !== :cycle_limit
+            # The fallback re-solves every column against one factorization,
+            # so any Krylov work on the remaining drives would be discarded.
+            fallback_reason = result.reason === :iteration_limit && shared_budget_limited ?
+                              :iteration_budget : result.reason
+            break
+        end
+    end
+    return (; iterations, residuals, termination_reasons, fallback_reason)
+end
+
+# A drive that GMRES never reached did not use its starting guess.
+_beat_warm_starts(projected, iterations) = BitVector(projected .& (eachindex(projected) .<= length(iterations)))
+
+_beat_warn_gmres_fallback(plan, reason, iterations, relative_residuals) =
+    @warn "BEAT GMRES stopped; falling back to the dense LU." dofs = plan.dofs drives = plan.drives reason iterations relative_residuals
+
 """
     beat_solve_dense_system(matrix, rhs; method=..., preserve_matrix=true)
 
@@ -993,62 +1070,15 @@ function beat_solve_dense_system(matrix::AbstractMatrix{Complex{T}},
         started = time_ns()
         solution = similar(rhs_matrix, Complex{T}, n, drive_count)
         projected_start = beat_sweep_guess!(solution, matrix, rhs_matrix, sweep_state)
-        warm_start_used = falses(drive_count)
         inverse_diagonal = beat_diagonal_preconditioner(matrix)
-        iterations = Int[]
-        residuals = T[]
-        termination_reasons = Symbol[]
-        converged = true
-        fallback_reason = nothing
         # Keep the calibrated shared budget and the explicit per-drive cap.
         # A failed auto attempt prevents nearby retries through the sweep plan;
         # a forced GMRES keeps its explicit cap and load-bearing LU fallback.
-        ceiling = _beat_gmres_max_iterations(n)
-        remaining = plan.reason === :model ?
-                    beat_gmres_iteration_budget(n, drive_count) : typemax(Int)
-        iteration_allowance = remaining
-        # Both budgets are shared across drives and apply only to auto routing.
-        # History must not remove the calibrated bound on orthogonalization.
-        time_allowance = plan.reason === :model ?
-                         _beat_env_float(BEAT_GMRES_TIME_CEILING_ENV, BEAT_GMRES_TIME_CEILING_DEFAULT) *
-                         beat_dense_lu_seconds(n, drive_count) : 0.0
-        deadline_ns = time_allowance > 0 ?
-                      started + UInt64(max(1, round(Int, time_allowance * 1e9))) : UInt64(0)
-        for drive in 1:drive_count
-            if plan.reason === :model && remaining <= 0
-                converged = false
-                fallback_reason = :iteration_budget
-                break
-            end
-            if deadline_ns > 0 && time_ns() >= deadline_ns
-                converged = false
-                fallback_reason = :deadline
-                break
-            end
-            column = view(solution, :, drive)
-            drive_budget = min(ceiling, remaining)
-            shared_budget_limited = plan.reason === :model && remaining <= ceiling
-            warm_start_used[drive] = projected_start[drive]
-            result = beat_gmres!(column, matrix, Vector{Complex{T}}(view(rhs_matrix, :, drive));
-                                 preconditioner=inverse_diagonal,
-                                 tolerance=tolerance,
-                                 max_iterations=drive_budget,
-                                 deadline_ns=deadline_ns)
-            push!(iterations, result.iterations)
-            push!(residuals, result.relative_residual)
-            push!(termination_reasons, result.reason)
-            remaining -= result.iterations
-            if !result.converged
-                # The fallback re-solves every column against one factorization,
-                # so any Krylov work on the remaining drives would be discarded.
-                converged = false
-                fallback_reason = result.reason === :iteration_limit &&
-                                  shared_budget_limited ?
-                                  :iteration_budget : result.reason
-                break
-            end
-        end
-        if converged
+        allowance = _beat_gmres_allowance(plan, n, drive_count, started)
+        (; iterations, residuals, termination_reasons, fallback_reason) = _beat_gmres_columns!(
+            solution, matrix, rhs_matrix, allowance; preconditioner=inverse_diagonal, tolerance=tolerance)
+        warm_start_used = _beat_warm_starts(projected_start, iterations)
+        if fallback_reason === nothing
             _beat_record_sweep!(sweep_state, frequency, solution, false)
             return solution, (
                 plan=plan,
@@ -1058,7 +1088,7 @@ function beat_solve_dense_system(matrix::AbstractMatrix{Complex{T}},
                 iterations=iterations,
                 relative_residuals=residuals,
                 termination_reasons=termination_reasons,
-                iteration_budget=plan.reason === :model ? iteration_allowance : nothing,
+                iteration_budget=allowance.budget,
                 warm_start_used=warm_start_used,
                 tolerance=tolerance,
                 seconds=(time_ns() - started) / 1e9,
@@ -1066,7 +1096,7 @@ function beat_solve_dense_system(matrix::AbstractMatrix{Complex{T}},
         end
         # Non-convergence is reported, never raised. The dense LU always
         # answers on this operator, and a slower correct solve beats a crash.
-        @warn "BEAT GMRES stopped; falling back to the dense LU." dofs = n drives = drive_count reason = fallback_reason iterations = iterations relative_residuals = residuals
+        _beat_warn_gmres_fallback(plan, fallback_reason, iterations, residuals)
         lu_solution, _ = _beat_dense_lu_solve(matrix, rhs_matrix, preserve_matrix)
         _beat_record_sweep!(sweep_state, frequency, lu_solution, true)
         return lu_solution, (
@@ -1077,7 +1107,7 @@ function beat_solve_dense_system(matrix::AbstractMatrix{Complex{T}},
             iterations=iterations,
             relative_residuals=residuals,
             termination_reasons=termination_reasons,
-            iteration_budget=plan.reason === :model ? iteration_allowance : nothing,
+            iteration_budget=allowance.budget,
             warm_start_used=warm_start_used,
             tolerance=tolerance,
             seconds=(time_ns() - started) / 1e9,
@@ -1141,6 +1171,10 @@ function describe_dense_solve(report)
             "reached its per-drive iteration limit"
         elseif report.fallback_reason === :stagnated
             "stagnated"
+        elseif report.fallback_reason === :residual_check
+            "missed the Float64 residual limit"
+        elseif report.fallback_reason === :combined_residual
+            "missed the residual limit of the combined drivers"
         else
             "failed to converge"
         end

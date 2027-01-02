@@ -1,7 +1,11 @@
 # Opt-in verified dense solve (`solver_options.metal_verified_solve`).
 #
-# A Float32 LU gives the answer and a separate Float64 product of the stored
-# system checks it, once per drive. A drive that misses the limit gets at most
+# A Float32 LU or GMRES gives the answer and a separate Float64 product of the stored
+# system checks it, once per drive. A GMRES answer that misses the limit is corrected by
+# GMRES on the Float64 defect, at most twice. If it still misses, or GMRES stops, the LU
+# solves the system from the start and everything below applies.
+#
+# With the LU, a drive that misses the limit gets at most
 # two corrections from the same factors, then a bounded adjustment of its last
 # Float32 digits. Near a resonance the pressure is so large that rounding it to
 # Float32 alone can exceed the limit. A drive that still misses is therefore refined
@@ -27,6 +31,13 @@ const BEAT_VERIFIED_ROUNDING_STAGES = 8
 const BEAT_VERIFIED_FLOAT64_STEPS = 4
 # The Float64 refinement aims this far below the limit, so that it ends converged and not just inside.
 const BEAT_VERIFIED_FLOAT64_MARGIN = 0.01
+# The Float64 check streams the matrix once. Measured at 4,573 to 9,040 dofs.
+const BEAT_VERIFIED_CHECK_MATVECS = 2.0
+# What the checked GMRES costs against `beat_gmres_seconds`, which counts 70 matvecs: about 110
+# iterations with the correction, the orthogonalization, and the fallbacks it risks.
+const BEAT_VERIFIED_GMRES_WORK = 2.1
+# The loosest correction. GMRES aims at a fifth of it.
+const BEAT_VERIFIED_GMRES_LOOSEST = 0.5
 const _VERIFIED_BLOCK_ROWS = 256
 
 struct BeatVerifiedSolveError <: Exception
@@ -279,11 +290,8 @@ function _verified_refine_float64!(A, b, x, factorization, defect, residuals, li
     steps = 0
     while steps < BEAT_VERIFIED_FLOAT64_STEPS && !isempty(unfinished)
         update = zeros(ComplexF32, size(x))
-        # Scaled, so that a small defect keeps its digits in Float32.
-        scales = [maximum(abs, view(defect, :, drive)) for drive in unfinished]
-        for (drive, scale) in zip(unfinished, scales)
-            update[:, drive] .= view(defect, :, drive) ./ scale
-        end
+        scaled, scales = _verified_scaled_defect(defect, unfinished)
+        update[:, unfinished] .= scaled
         ldiv!(factorization, update)
         trial = copy(solution)
         for (drive, scale) in zip(unfinished, scales)
@@ -298,19 +306,102 @@ function _verified_refine_float64!(A, b, x, factorization, defect, residuals, li
     return solution, steps
 end
 
-"""
-    beat_solve_verified_system(matrix, rhs; frequency, limit)
+"""Modelled seconds of the Float64 residual check: one pass over the matrix for all drives."""
+beat_verified_check_seconds(n::Integer) = BEAT_VERIFIED_CHECK_MATVECS * beat_dense_matvec_seconds(n)
 
-Solve every drive with one Float32 LU and return only if each drive's Float64
-relative residual is below `limit`; throw `BeatVerifiedSolveError` otherwise.
+"""
+    beat_verified_solve_plan(n, drives; method)
+
+`beat_dense_solve_plan` with the costs of the checked solve. Assembly costs the same for both methods,
+so it does not enter. Both sides include one correction and the check after it.
+"""
+function beat_verified_solve_plan(n::Integer, drives::Integer=1; method::Symbol=beat_dense_solve_method())
+    checks = 2 * beat_verified_check_seconds(n)
+    return _beat_cheaper_solve(n, drives, method,
+        beat_dense_lu_seconds(n, drives) + drives * beat_dense_triangular_seconds(n) + checks,
+        BEAT_VERIFIED_GMRES_WORK * beat_gmres_seconds(n, drives) + checks)
+end
+
+# The drives in `columns`, as a right-hand side scaled so that a small defect keeps its digits in Float32.
+function _verified_scaled_defect(defect, columns)
+    scales = [maximum(abs, view(defect, :, drive)) for drive in columns]
+    return ComplexF32.(view(defect, :, columns) ./ transpose(scales)), scales
+end
+
+"""
+    _verified_gmres(matrix, rhs, plan, sweep_state, limit, combination, gmres!)
+
+Solve with the stock GMRES and correct each drive that misses `limit` by solving for its Float64
+defect. One cycle per solve: a further cycle would work from a Float32 residual, which cannot
+show what is left. Nothing here accepts an answer that missed; `fallback_reason` is then set.
+"""
+function _verified_gmres(matrix, rhs, plan, sweep_state, limit, combination, gmres!)
+    n, drives = size(rhs)
+    allowance = _beat_gmres_allowance(plan, n, drives, time_ns())
+    solution = similar(rhs)
+    projected = beat_sweep_guess!(solution, matrix, rhs, sweep_state)
+    preconditioner = beat_diagonal_preconditioner(matrix)
+    first = _beat_gmres_columns!(solution, matrix, rhs, allowance; preconditioner,
+        tolerance=_beat_gmres_tolerance(Float32), max_cycles=1, gmres!)
+    attempt = (; first.iterations, first.residuals, first.termination_reasons, budget=allowance.budget,
+        warm_start_used=_beat_warm_starts(projected, first.iterations))
+    stopped(reason; initial=Float64[], corrections=0) =
+        (; solution, attempt, initial, corrections, defect=nothing, residuals=initial, fallback_reason=reason)
+    first.fallback_reason === nothing || return stopped(first.fallback_reason)
+    defect, residuals = beat_verified_residual(matrix, rhs, solution)
+    initial, corrections = copy(residuals), 0
+    while corrections < BEAT_VERIFIED_CORRECTIONS
+        missed = findall(residual -> !(residual < limit), residuals)
+        isempty(missed) && break
+        all(isfinite, residuals) || return stopped(:residual_check; initial, corrections)
+        scaled, scales = _verified_scaled_defect(defect, missed)
+        update = zeros(ComplexF32, size(scaled))
+        # Aim at half the limit for the worst drive.
+        tolerance = clamp(limit / (2 * maximum(view(residuals, missed))), eps(Float32), BEAT_VERIFIED_GMRES_LOOSEST)
+        step = _beat_gmres_columns!(update, matrix, scaled, allowance; preconditioner, tolerance, max_cycles=1, gmres!)
+        attempt.iterations[missed[1:length(step.iterations)]] .+= step.iterations
+        step.fallback_reason === nothing || return stopped(step.fallback_reason; initial, corrections)
+        trial = copy(solution)
+        trial[:, missed] .= ComplexF32.(view(solution, :, missed) .+ transpose(scales) .* ComplexF64.(update))
+        trial_defect, trial_residuals = beat_verified_residual(matrix, rhs, trial)
+        corrections += 1
+        before = maximum(residuals)
+        _verified_keep_better!(solution, defect, residuals, trial, trial_defect, trial_residuals)
+        # Rounding to Float32 sets a floor. Another correction cannot pass it, the LU route can.
+        maximum(residuals) <= before / 2 || break
+    end
+    all(residual -> residual < limit, residuals) || return stopped(:residual_check; initial, corrections)
+    if combination !== nothing
+        weights = combination(solution)
+        combined = all(isfinite, weights) && all(residual -> residual < BEAT_VERIFIED_COMBINED_LIMIT,
+            _verified_relative(defect * weights, ComplexF64.(rhs) * weights))
+        combined || return stopped(:combined_residual; initial, corrections)
+    end
+    return (; solution, attempt, initial, corrections, defect, residuals, fallback_reason=nothing)
+end
+
+"""
+    beat_solve_verified_system(matrix, rhs; frequency, limit, method, sweep_state, combination)
+
+Solve every drive with one Float32 LU, or with GMRES where `beat_verified_solve_plan` finds it
+cheaper, and return only if each drive's Float64 relative residual is below `limit`.
+If GMRES stops early or its answer misses the limit, the LU solves the same system from the start.
+Only the LU route throws `BeatVerifiedSolveError`, so GMRES never refuses a frequency.
+
 The solution is ComplexF32, or ComplexF64 if a drive needed the Float64 refinement.
 Then the residuals belong to the Float64 values, and `float32_copy_residuals`, otherwise
 empty, to their Float32 copy.
-`matrix` and `rhs` are not changed. The report has the fields of
-`beat_solve_dense_system`'s LU report, and `verification`.
+`matrix` and `rhs` are not changed, so the fallback needs no copy beyond the one the LU always makes.
+`sweep_state` is as for `beat_solve_dense_system`; only answers that passed enter it.
+`combination` maps a solution to the weights of its combined drives. A GMRES answer must also keep
+the combined residual below its limit. The caller checks the returned answer's combination itself.
+The report has the fields of `beat_solve_dense_system`'s report, and `verification`.
+`gmres!` can be replaced in tests.
 """
 function beat_solve_verified_system(matrix::StridedMatrix{ComplexF32}, rhs::StridedMatrix{ComplexF32};
-                                    frequency::Real=NaN, limit::Real=beat_verified_residual_limit())
+                                    frequency::Real=NaN, limit::Real=beat_verified_residual_limit(),
+                                    method::Symbol=beat_dense_solve_method(), sweep_state=nothing,
+                                    combination=nothing, gmres!::G=beat_gmres!) where {G}
     started = time_ns()
     n, drives = size(rhs)
     n > 0 && drives > 0 && size(matrix) == (n, n) ||
@@ -319,6 +410,40 @@ function beat_solve_verified_system(matrix::StridedMatrix{ComplexF32}, rhs::Stri
         Float64(frequency), what, residuals, Float64(limit), _VERIFIED_MESH_ADVICE))
     _verified_all_finite(matrix) && _verified_all_finite(rhs) ||
         fail("the assembled system contains NaN or infinite values.")
+    plan = _beat_dense_sweep_plan(beat_verified_solve_plan(n, drives; method), sweep_state, frequency)
+    tried = plan.method === :gmres ? _verified_gmres(matrix, rhs, plan, sweep_state, limit, combination, gmres!) : nothing
+    solved = tried !== nothing && tried.fallback_reason === nothing
+    fell_back = tried !== nothing && !solved
+    fell_back && _beat_warn_gmres_fallback(plan, tried.fallback_reason, tried.attempt.iterations,
+        isempty(tried.residuals) ? tried.attempt.residuals : tried.residuals)
+    answer = solved ? (; tried.solution, tried.defect, tried.residuals, tried.initial, tried.corrections,
+                         rounding_stages=0, float64_steps=0, float32_copy_residuals=Float64[]) :
+             _verified_lu(matrix, rhs, limit, fail)
+    _beat_record_sweep!(sweep_state, frequency, ComplexF32.(answer.solution), fell_back)
+    attempt = tried === nothing ? (; iterations=Int[], residuals=Float32[], termination_reasons=Symbol[],
+                                     budget=nothing, warm_start_used=falses(drives)) : tried.attempt
+    return answer.solution, (
+        plan=plan,
+        method=solved ? :gmres : :lu,
+        fell_back=fell_back,
+        fallback_reason=fell_back ? tried.fallback_reason : nothing,
+        iterations=attempt.iterations,
+        relative_residuals=solved ? Float32.(answer.residuals) : attempt.residuals,
+        termination_reasons=attempt.termination_reasons,
+        iteration_budget=attempt.budget,
+        warm_start_used=attempt.warm_start_used,
+        tolerance=_beat_gmres_tolerance(Float32),
+        seconds=(time_ns() - started) / 1e9,
+        verification=(; limit=Float64(limit), initial_residuals=answer.initial, returned_residuals=answer.residuals,
+            answer.corrections, answer.rounding_stages, answer.float64_steps, answer.float32_copy_residuals,
+            answer.defect, rhs=copy(rhs),
+            gmres_residuals=fell_back ? tried.residuals : nothing,
+            gmres_corrections=fell_back ? tried.corrections : nothing),
+    )
+end
+
+# The LU route, or `fail`.
+function _verified_lu(matrix, rhs, limit, fail)
     factorization = lu!(copy(matrix); check=false)
     issuccess(factorization) || fail("the system is singular, so it has no unique solution.")
     solution = factorization \ rhs
@@ -329,7 +454,7 @@ function beat_solve_verified_system(matrix::StridedMatrix{ComplexF32}, rhs::Stri
     while corrections < BEAT_VERIFIED_CORRECTIONS && missed(residuals)
         all(isfinite, residuals) || fail("the LU solution contains NaN or infinite values.", residuals)
         update = ComplexF32.(defect)
-        for drive in 1:drives
+        for drive in axes(rhs, 2)
             residuals[drive] < limit && fill!(view(update, :, drive), 0)
         end
         ldiv!(factorization, update)
@@ -346,21 +471,7 @@ function beat_solve_verified_system(matrix::StridedMatrix{ComplexF32}, rhs::Stri
     end
     missed(residuals) && fail("the residual is still above the limit after $corrections corrections and " *
         "$float64_steps Float64 steps.", residuals)
-    return solution, (
-        plan=beat_dense_solve_plan(n, drives; method=:lu),
-        method=:lu,
-        fell_back=false,
-        fallback_reason=nothing,
-        iterations=Int[],
-        relative_residuals=Float32[],
-        termination_reasons=Symbol[],
-        iteration_budget=nothing,
-        warm_start_used=falses(drives),
-        tolerance=_beat_gmres_tolerance(Float32),
-        seconds=(time_ns() - started) / 1e9,
-        verification=(; limit=Float64(limit), initial_residuals=initial, returned_residuals=residuals,
-            corrections, rounding_stages, float64_steps, float32_copy_residuals, defect, rhs=copy(rhs)),
-    )
+    return (; solution, defect, residuals, initial, corrections, rounding_stages, float64_steps, float32_copy_residuals)
 end
 
 """The verified solve's own diagnostics, under one key so that an ordinary result never changes."""
@@ -368,7 +479,7 @@ function beat_verified_solve_diagnostics(report; combined_residuals=nothing)
     checked = report.verification
     diagnostics = Dict{String,Any}(
         "limit" => checked.limit,
-        "lu_relative_residuals" => checked.initial_residuals,
+        "$(report.method)_relative_residuals" => checked.initial_residuals,
         "returned_relative_residuals" => checked.returned_residuals,
         "corrections" => checked.corrections,
         "rounding_stages" => checked.rounding_stages,
@@ -377,6 +488,11 @@ function beat_verified_solve_diagnostics(report; combined_residuals=nothing)
         # The residuals above belong to the Float64 pressure. Fields and boundary pressure use its Float32 copy.
         diagnostics["float64_steps"] = checked.float64_steps
         diagnostics["float32_copy_relative_residuals"] = checked.float32_copy_residuals
+    end
+    if report.fell_back
+        # What GMRES had reached when the LU took over. Empty if it stopped before the check.
+        diagnostics["gmres_relative_residuals"] = [isfinite(value) ? value : nothing for value in checked.gmres_residuals]
+        diagnostics["gmres_corrections"] = checked.gmres_corrections
     end
     combined_residuals === nothing || (diagnostics["combined_relative_residuals"] = combined_residuals)
     return diagnostics
