@@ -512,9 +512,11 @@ and 11,000 with three, later than the ordinary solve. `BLAB_BEAT_DENSE_SOLVE`
 forces either method. The `BLAB_BEAT_GMRES_*` settings below apply, except
 `BLAB_BEAT_GMRES_RESTART`: the one cycle is never restarted.
 
-The time ceiling can stop GMRES on a busy machine, so the method, and with it
-the last bits of a result, can vary between runs, while every answer passes the
-same check. GMRES can also accept an exactly singular system whose right-hand
+The time ceiling can stop GMRES on a busy machine, so the method can vary between
+runs. Every answer passes the same check, but the results of the two methods can
+differ by about the residual limit, and by more near a resonance. The largest
+pressure difference measured where the choice was GMRES was 6.6e-6 relative.
+GMRES can also accept an exactly singular system whose right-hand
 side has a solution, which the LU refuses.
 
 With the LU, a drive that misses gets at most two corrections from the same factors, then an adjustment of its last
@@ -566,8 +568,9 @@ correction, the combined residuals with transducers, and the number of
 corrections and rounding stages. `dense_solve_method`, `dense_solve_iterations`
 and `dense_solve_fallback_reason` say which method gave the answer, its
 iterations per drive with corrections, and why the LU took over. After a
-fallback `gmres_relative_residuals` and `gmres_corrections` describe the GMRES
-attempt. The reason is `residual_check` or `combined_residual` if its answer
+fallback `gmres_relative_residuals` holds the residuals of the GMRES attempt
+before its corrections, empty if it stopped before the check, and
+`gmres_corrections` their number. The reason is `residual_check` or `combined_residual` if its answer
 missed a limit.
 `BLAB_METAL_RESIDUAL_LIMIT` may set a smaller limit, never a larger one.
 

@@ -497,7 +497,7 @@ function beat_verified_solve_diagnostics(report; combined_residuals=nothing)
         diagnostics["float32_copy_relative_residuals"] = checked.float32_copy_residuals
     end
     if report.fell_back
-        # What GMRES had reached when the LU took over. Empty if it stopped before the check.
+        # The GMRES attempt before its corrections. Empty if it stopped before the check.
         diagnostics["gmres_relative_residuals"] = _beat_json_residuals(checked.gmres_residuals)
         diagnostics["gmres_corrections"] = checked.gmres_corrections
     end
