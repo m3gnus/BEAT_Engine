@@ -6,8 +6,28 @@ on:
         type: choice
         options: [cuda, rocm, metal]
         required: true
+      suite:
+        type: choice
+        options: [accelerator, wall-scattering]
+        default: accelerator
 jobs:
+  wall-scattering:
+    if: inputs.suite == 'wall-scattering' && (inputs.backend == 'metal' || inputs.backend == 'cuda')
+    runs-on: [self-hosted, "${{ inputs.backend }}"]
+    env:
+      SCATTERING_BACKEND: ${{ inputs.backend == 'metal' && 'cpu' || 'cuda' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.12'
+      - run: uv run --python 3.11 --no-project --with-editable . python -m beat_engine instantiate --backend ${{ env.SCATTERING_BACKEND }}
+      - run: uv run --python 3.11 --no-project --with-editable . python scripts/qualify_wall_scattering.py --backend ${{ env.SCATTERING_BACKEND }}
   qualify:
+    if: inputs.suite != 'wall-scattering'
     runs-on: [self-hosted, "${{ inputs.backend }}"]
     env:
       BEAT_BACKEND: ${{ inputs.backend }}
@@ -15,6 +35,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: python -m pip install -e .
       - run: python -m beat_engine instantiate --backend ${{ inputs.backend }}
+      - name: Test the compiled CUDA worker
+        if: inputs.backend == 'cuda'
+        run: julia --threads=2 --startup-file=no --project=src/beat_engine/julia_cuda src/beat_engine/julia_local/tests/compiled_cuda_worker_tests.jl
       - run: python scripts/qualify_accelerator.py
       - uses: actions/upload-artifact@v4
         if: always()

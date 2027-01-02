@@ -21,7 +21,7 @@ const BEAT_COMPILED_BUNDLE_NAME = let
             directory == "julia_rocm" ? "rocm" :
             directory == "julia_metal" ? "metal" : "cpu"
     end
-    # Only the CPU and Metal compiled bundles exist so far; others take the fallback.
+    hint == "cuda" ? :BeatEngineCompiledCudaBundle :
     hint == "metal" ? :BeatEngineCompiledMetalBundle :
         hint == "cpu" ? :BeatEngineCompiledCpuBundle : nothing
 end
@@ -33,7 +33,10 @@ if BEAT_COMPILED_BUNDLE_NAME === :BeatEngineCompiledMetalBundle && get(ENV, "BLA
     @eval import Metal
 end
 
-using JSON
+# Load CUDA and its extensions in the same order as the package image.
+if BEAT_COMPILED_BUNDLE_NAME !== :BeatEngineCompiledCudaBundle
+    using JSON
+end
 
 const BEAT_COMPILED_BUNDLE_ERROR = Ref{Union{Nothing,String}}(nothing)
 const BEAT_COMPILED_BUNDLE = if get(ENV, "BLAB_BEAT_ENGINE_BUNDLE", "1") == "0" || BEAT_COMPILED_BUNDLE_NAME === nothing
@@ -50,16 +53,17 @@ else
     end
 end
 
+using JSON
+
 if BEAT_COMPILED_BUNDLE === nothing
     include(joinpath(@__DIR__, "BeatEngineCompiledDriver.jl"))
 end
 
 const DRIVER = BEAT_COMPILED_BUNDLE === nothing ? Main : BEAT_COMPILED_BUNDLE
-DRIVER.COMPILED_WORKER_LOAD[] = Dict(
-    "requested_bundle" => BEAT_COMPILED_BUNDLE_NAME === nothing ? nothing : String(BEAT_COMPILED_BUNDLE_NAME),
-    "loaded_bundle" => BEAT_COMPILED_BUNDLE === nothing ? nothing : String(nameof(BEAT_COMPILED_BUNDLE)),
-    "driver_mode" => BEAT_COMPILED_BUNDLE === nothing ? "source" : "bundle",
-    "fallback_reason" => BEAT_COMPILED_BUNDLE !== nothing ? nothing :
+DRIVER.COMPILED_WORKER_LOAD[] = DRIVER.compiled_worker_load(
+    BEAT_COMPILED_BUNDLE_NAME,
+    BEAT_COMPILED_BUNDLE,
+    BEAT_COMPILED_BUNDLE !== nothing ? nothing :
         get(ENV, "BLAB_BEAT_ENGINE_BUNDLE", "1") == "0" ? "disabled_by_environment" :
         BEAT_COMPILED_BUNDLE_NAME === nothing ? "backend_has_no_compiled_bundle" : BEAT_COMPILED_BUNDLE_ERROR[],
 )

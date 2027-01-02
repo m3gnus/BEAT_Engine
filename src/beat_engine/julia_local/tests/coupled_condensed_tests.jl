@@ -359,6 +359,20 @@ if get(ENV, "BLAB_RUN_COUPLED_REFERENCE", "0") == "1"
                 @test eltype(condensed.condensation.schur) == ComplexF64
                 @test condensed.condensation.retained_count == length(interface_map.fem_vertex_indices)
 
+                # Compare the complete complex solution for weighted axial FEM forcing.
+                axis = normalize(SVector(0.3, 0.2, 1.0))
+                axial = (kind=:normal_velocity, fem_boundary_tags=[radiator_tag],
+                    fem_boundary_weights=[0.7], bem_source_index=0, transducer_index=0,
+                    amplitude=ComplexF64(1, 0.2), motion_axis=axis)
+                axial_cases = [axial, merge(axial, (motion_axis=-axis,))]
+                axial_references = solve_coupled_excitations(monolithic, axial_cases)
+                axial_candidates = solve_condensed_coupled_excitations(condensed, axial_cases)
+                for field in (:fem_pressure, :bem_pressure, :interface_flux, :bem_neumann)
+                    @test relative_error(getproperty(axial_references[1], field),
+                        getproperty(axial_candidates[1], field)) < 1e-9
+                    @test isapprox(getproperty(axial_references[2], field), -getproperty(axial_references[1], field))
+                    @test isapprox(getproperty(axial_candidates[2], field), -getproperty(axial_candidates[1], field))
+                end
                 reference = only(solve_coupled_systems(monolithic, [radiator_tag]))
                 candidates = solve_condensed_coupled_systems(
                     condensed,
@@ -1621,6 +1635,19 @@ end
     reference = lu(matrix) \ rhs
     refined = BeatEngineCoupledCondensed.RefinedDenseLU(matrix)
     @test size(refined, 1) == n
+    # The one-pass scan reproduces `opnorm(_, Inf)` and the maximum bit for bit, whatever the band split.
+    for scanned in (matrix, matrix[1:37, 1:53], matrix[1:1, :], zeros(ComplexF64, 0, 0))
+        scan = BeatEngineCoupledCondensed._dense_matrix_scan(scanned)
+        @test scan.finite
+        @test scan.inf_norm === opnorm(scanned, Inf)
+        @test scan.max_abs === maximum(abs, scanned; init=0.0)
+    end
+    @test refined.matrix_norm === opnorm(matrix, Inf)
+    # In the first and the last row band, so every band's flag reaches the result.
+    for bad in (NaN, Inf, complex(1.0, -Inf)), position in ((1, 2), (n, n))
+        scanned = copy(matrix); scanned[position...] = bad
+        @test !BeatEngineCoupledCondensed._dense_matrix_scan(scanned).finite
+    end
     single = ComplexF64.(refined.factor \ ComplexF32.(rhs))
     @test relative(reference, single) > 1e-6
     solution = refined \ rhs
@@ -1703,6 +1730,7 @@ end
         bulk_loss_factor_by_vertex=loss,
         wall_impedance_operators=[(matrix=wall, thickness_m=0.02f0, flow_resistivity_pa_s_per_m2=12000f0)],
         thermoviscous_operator=nothing,
+        fem_regions=nothing,
     )
     store = Dict{Symbol,Any}()
     frequency, sound_speed, density = 20f0, 343f0, 1.21f0
@@ -1752,7 +1780,7 @@ end
     prepared.bulk_loss_factor_by_vertex[2] -= 0.01f0
     # Matrices with another element structure than the cached system are refused.
     wrong_structure = (stiffness=sparse(1.0f0 * I, vertex_count, vertex_count), bulk_loss_factor_by_vertex=loss,
-                       wall_impedance_operators=NamedTuple[], thermoviscous_operator=nothing)
+                       wall_impedance_operators=NamedTuple[], thermoviscous_operator=nothing, fem_regions=nothing)
     @test_throws "structure" BeatEngineCoupledCondensed._fem_system_float64(nothing, mesh32, wrong_structure, frequency, sound_speed, density)
 
     # Why: the air spring of a cavity with nothing retained, `Cᵀ A⁻¹ C` for a transducer surface load
@@ -1761,7 +1789,8 @@ end
     surface_load = assemble_boundary_mass_matrix(mesh64, radiator_faces, collect(1:vertex_count)) * ones(vertex_count)
     surface = SparseMatrixCSC{ComplexF64,Int}(reshape(ComplexF64.(surface_load), vertex_count, 1))
     air_spring(fem_system) = transpose(surface) * (lu(SparseMatrixCSC{ComplexF64,Int}(fem_system)) \ Matrix(surface))
-    lossless = (stiffness=stiffness32, bulk_loss_factor_by_vertex=zeros(Float32, vertex_count), wall_impedance_operators=NamedTuple[], thermoviscous_operator=nothing)
+    lossless = (stiffness=stiffness32, bulk_loss_factor_by_vertex=zeros(Float32, vertex_count), wall_impedance_operators=NamedTuple[], thermoviscous_operator=nothing,
+                fem_regions=nothing)
     reference = air_spring(assemble_fem_dynamic_stiffness(stiffness64, mass64, omega / Float64(sound_speed)))
     single = air_spring(SparseMatrixCSC{ComplexF64,Int}(
         assemble_fem_dynamic_stiffness(stiffness32, mass32, Float32(2pi) * frequency / sound_speed),
