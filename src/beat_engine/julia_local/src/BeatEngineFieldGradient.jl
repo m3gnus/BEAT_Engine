@@ -43,7 +43,7 @@ end
 
 """Replace near-panel regular quadrature with adaptive integration, also for CUDA output."""
 function correct_field_gradient!(values, points, mesh::BoundaryMesh{T}, pressure, neumann, k, rule;
-                                 symmetry_mode=:off) where {T}
+                                 symmetry_mode=:off, large_panels=nothing) where {T}
     # Corrections use double precision even for single-precision field kernels.
     fine_rule = triangle_rule(Float64, 4)
     transforms = symmetry_transforms(symmetry_mode; include_identity=true)
@@ -57,7 +57,8 @@ function correct_field_gradient!(values, points, mesh::BoundaryMesh{T}, pressure
             normal = reflect_normal(transform, mesh.normals[face_id])
             face = mesh.faces[face_id]
             p = SVector{3,Complex{T}}(pressure[face[1]], pressure[face[2]], pressure[face[3]])
-            coarse = _gradient_triangle(points[i], vertices, normal, p, neumann[face_id], k, rule)
+            coarse = _gradient_triangle(points[i], vertices, normal, p, neumann[face_id], k,
+                _large_panel_rule(large_panels, rule, face_id))
             fine = _adaptive_gradient_triangle(SVector{3,Float64}(points[i]),
                 map(v -> SVector{3,Float64}(v), vertices), SVector{3,Float64}(normal),
                 SVector{3,ComplexF64}(p), ComplexF64(neumann[face_id]), Float64(k), fine_rule)
@@ -71,7 +72,7 @@ function correct_field_gradient!(values, points, mesh::BoundaryMesh{T}, pressure
 end
 
 function evaluate_galerkin_field_gradient_cpu(points, mesh::BoundaryMesh{T}, pressure, neumann, k::T, cache;
-                                             symmetry_mode=:off, rule=triangle_rule(T,4)) where {T}
+                                             symmetry_mode=:off, rule=triangle_rule(T,4), large_panels=nothing) where {T}
     signed_k = outgoing_wavenumber(k)
     values = zeros(Complex{T}, length(points), 4)
     Threads.@threads for i in eachindex(points)
@@ -84,5 +85,5 @@ function evaluate_galerkin_field_gradient_cpu(points, mesh::BoundaryMesh{T}, pre
         end
         values[i,:] = result
     end
-    return correct_field_gradient!(values, points, mesh, pressure, neumann, signed_k, rule; symmetry_mode)
+    return correct_field_gradient!(values, points, mesh, pressure, neumann, signed_k, rule; symmetry_mode, large_panels)
 end

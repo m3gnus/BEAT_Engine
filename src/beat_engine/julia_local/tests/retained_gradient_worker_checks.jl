@@ -47,7 +47,10 @@ function check_retained_gradients(backend)
                     @test retained.mesh.vertices[1][1] == vertices[1]
                     @test evaluate_bem_field_request(request,path) == actual
                     @test BEM_FIELD_EVALUATION_CACHES[key].field_cache === retained.field_cache
-                    reference = evaluate_bem_field_request(merge(request,Dict("bem_backend"=>"cpu")),path)
+                    # k*h is 13 here. CUDA and ROCm keep the fixed rule on large panels, so hold them to the CPU's.
+                    reference = withenv("BLAB_BEAT_LARGE_PANEL_KH" => backend == "metal" ? nothing : "0") do
+                        evaluate_bem_field_request(merge(request,Dict("bem_backend"=>"cpu")),path)
+                    end
                     if backend == "metal"
                         @test retained.backend == :cpu
                         @test actual == reference

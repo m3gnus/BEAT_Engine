@@ -1383,7 +1383,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
             robin_weights = nothing
             if scattering
                 robin_weights, neumann_values, wall_admittances = scattering_loads(
-                    mesh, excitations, treatments, frequency_hz, sound_speed, density, omega, wavenumber)
+                    mesh, excitations, treatments, frequency_hz, sound_speed, density, omega, wavenumber; large_panels)
             else
                 neumann_values = has_transducers ?
                     exterior_basis_neumann_values(mesh, excitations, density, omega, lumped.operators) :
@@ -4377,16 +4377,23 @@ function evaluate_bem_field_request_impl(request, request_path)
     sound_speed > zero(FloatType) || error("Exterior field sound speed must be positive.")
     field_cache = retained.field_cache
     wavenumber = FloatType(2pi) * frequency_hz / sound_speed
-    if quantity == "pressure_gradient_v1"
-        evaluator = retained.backend == :cpu ? BeatEngineCore.evaluate_galerkin_field_gradient_cpu :
-            retained.backend == :rocm ? BeatEngineCore.evaluate_galerkin_field_gradient_rocm :
-            BeatEngineCore.evaluate_galerkin_field_gradient_cuda
-        return evaluator(points, mesh, pressure, normal_derivative, wavenumber, field_cache; symmetry_mode=symmetry)
-    end
     # The retained sources hold the base rule. A frequency with large panels
     # evaluates with this frequency's sources instead, as the solve did.
     large_panels = backend in (:cpu, :metal) ?
         large_panel_plan(LargePanelRules(mesh), wavenumber) : nothing
+    if quantity == "pressure_gradient_v1"
+        if retained.backend == :cpu
+            sources = large_panels === nothing ? field_cache : build_field_evaluation_cache(
+                mesh, retained.rule; symmetry_mode=symmetry, large_panels=large_panels,
+            )
+            return BeatEngineCore.evaluate_galerkin_field_gradient_cpu(
+                points, mesh, pressure, normal_derivative, wavenumber, sources; symmetry_mode=symmetry, large_panels=large_panels,
+            )
+        end
+        evaluator = retained.backend == :rocm ? BeatEngineCore.evaluate_galerkin_field_gradient_rocm :
+            BeatEngineCore.evaluate_galerkin_field_gradient_cuda
+        return evaluator(points, mesh, pressure, normal_derivative, wavenumber, field_cache; symmetry_mode=symmetry)
+    end
     if large_panels !== nothing
         planned = build_field_evaluation_cache(
             mesh, retained.rule; symmetry_mode=symmetry, large_panels=large_panels,

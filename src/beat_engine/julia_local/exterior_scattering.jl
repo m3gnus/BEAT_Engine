@@ -66,7 +66,7 @@ function incident_normal_gradient(x, normal, wave, signed_k)
     return im * signed_k * flux
 end
 
-function scattering_loads(mesh, waves, treatments, frequency::T, c, rho, omega, k) where {T}
+function scattering_loads(mesh, waves, treatments, frequency::T, c, rho, omega, k; large_panels=nothing) where {T}
     admittances = Dict(tag => miki_rigid_backed_surface_admittance(
         frequency, c, rho, T(spec["thickness_m"]), T(spec["flow_resistivity_pa_s_per_m2"]))
         for (tag, spec) in treatments)
@@ -77,10 +77,16 @@ function scattering_loads(mesh, waves, treatments, frequency::T, c, rho, omega, 
         p = [background_pressure(x, wave, signed_k) for x in mesh.vertices]
         map(eachindex(mesh.faces)) do f
             a,b,d = mesh.faces[f]
-            # DP0 projection of incident flux with the degree-two triangle rule.
+            # DP0 projection of incident flux with the degree-two triangle rule, or a large panel's own rule.
             vertices = mesh.face_vertices[f]
-            centre_sum = sum(vertices)
-            q = sum(incident_normal_gradient((3v + centre_sum)/T(6), mesh.normals[f], wave, signed_k) for v in vertices)/T(3)
+            rule = BeatEngineCore._large_panel_rule(large_panels, nothing, f)
+            q = if rule === nothing
+                centre_sum = sum(vertices)
+                sum(incident_normal_gradient((3v + centre_sum)/T(6), mesh.normals[f], wave, signed_k) for v in vertices)/T(3)
+            else
+                2sum(weight * incident_normal_gradient(BeatEngineCore.local_to_global(vertices, point), mesh.normals[f], wave, signed_k)
+                     for (point, weight) in zip(rule.points, rule.weights))
+            end
             weights[f] * (p[a] + p[b] + p[d]) - q
         end
     end

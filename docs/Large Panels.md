@@ -13,7 +13,7 @@ problem.
 A panel with `k * h` above 6 gets its own quadrature order,
 
 ```text
-n = ceil(k * h / 2) + 1
+n = max(4, ceil(k * h / 2) + 1)
 ```
 
 capped at 24 (`k * h` about 46). The rule is a collapsed Gauss rule with `n` lines
@@ -57,8 +57,10 @@ then `(Duffy fine - regular fine) - (Duffy base - regular base)` finishes them.
 
 ## What it covers
 
-CPU and Metal exterior solves, in compiled and source requests, including retained
-field evaluation of pressure. These stay on the fixed rules:
+CPU and Metal exterior solves, in compiled and source requests, including the wall
+admittance and incident loads of plane-wave scattering (CPU), axial sources, and
+retained field evaluation of pressure and pressure gradients. These stay on the
+fixed rules:
 
 - CUDA and ROCm, so they will disagree with CPU and Metal on large panels until
   they are ported. The correction's Metal kernel is the model to follow.
@@ -67,7 +69,9 @@ field evaluation of pressure. These stay on the fixed rules:
 - Source requests with `near_correction_enabled`: a near correction replaces the
   regular rule pair by pair, and a second correction on top would count those
   pairs twice.
-- Pressure gradients from retained fields.
+
+Retained field requests have no diagnostics of their own: on CUDA and ROCm the
+solve that produced the boundary data is what reports and warns.
 
 ## Diagnostics
 
@@ -117,10 +121,20 @@ Float32, normalised RMS over 0 to 60 degrees, horizontal / vertical / diagonal:
 | Duffy order 8 against order 12 | 0.01 / 0.01 / 0.01 |
 | Limit 4 against limit 6 | 0.18 / 0.17 / 0.19 |
 
-The limit stays at 6. Lowering it to 4 changes results on meshes that are not badly
-off, for 0.2 dB at the top of the band, and takes in far more panels: 3,763 rather
-than 680 on this mesh. Panels just under the limit keep an error of up to about 3%
-in a far pair's blocks.
+The limit is a choice between accuracy and cost. Panels just under 6 keep an error of
+up to about 3% in a far pair's blocks. On two 7,400-triangle quarter horns, CPU Float32
+against finer rules on every panel, the largest error within 20 dB of the peak was:
+
+| Longest edge | Frequency | Limit 6 | Limit 4 | CPU assembly, limit 6 / 4 |
+|---|---|---|---|---|
+| 34.7 mm | 8 kHz | 0.10 dB | 0.03 dB | 2.8 / 3.1 s |
+| 34.7 mm | 16 kHz | 0.28 dB | 0.02 dB | 3.3 / 3.4 s |
+| 52.6 mm | 8 kHz | 0.87 dB | 0.08 dB | 5.7 / 6.4 s |
+| 52.6 mm | 16 kHz | 0.33 dB | 0.04 dB | 11.0 / 17.6 s |
+
+A limit of 4 takes in far more panels, 3,763 rather than 680 on the fixture above, and
+changes results on meshes that are not badly off, so the default stays at 6. The CPU
+times are from a faster CPU assembly than this one and show only the relative cost.
 
 ## Gates
 

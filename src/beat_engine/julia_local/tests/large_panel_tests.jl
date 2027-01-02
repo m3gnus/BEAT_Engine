@@ -426,6 +426,99 @@ end
     end
 end
 
+@testset "Retained gradient requests use this frequency's plan" begin
+    driver = _LargePanelCompiledDriver
+    core = driver.BeatEngineCore
+    mktempdir() do directory
+        original = _large_panel_sphere(Float64; level=1)
+        mesh = core.BoundaryMesh(original.vertices, original.faces, original.physical_tags)
+        # Panels within three diameters of a point are integrated adaptively, after
+        # taking their own sources back out: none for the first point, all for the second.
+        points = SVector{3,Float64}[(14, 3, 15), (0.9, 0.9, 1.4)]
+        pressure = ComplexF64[cis(0.4 * row) for row in eachindex(mesh.vertices)]
+        neumann = ComplexF64[cis(0.9 * row) for row in eachindex(mesh.faces)]
+        arrays = Dict(
+            "boundary_points_m" => reduce(vcat, transpose.(collect.(mesh.vertices))),
+            "boundary_triangles" => reduce(vcat, [transpose(collect(Int64, face) .- 1) for face in mesh.faces]),
+            "points_m" => reduce(vcat, transpose.(collect.(points))),
+            "boundary_pressure" => pressure, "boundary_normal_derivative" => neumann,
+        )
+        request = Dict{String,Any}(
+            "domain_key" => basename(directory), "precision" => "float64", "bem_backend" => "cpu",
+            "field_quantity" => "pressure_gradient_v1", "sound_speed_m_per_s" => 343.0, "binary_array_schema_version" => 1,
+            "binary_arrays" => Dict(name => _large_panel_binary_array(directory, name, values, driver)
+                                   for (name, values) in arrays),
+        )
+        for symmetry in (:off, :ground)
+            k = 2 * _large_panel_mixed_k(original)
+            request["symmetry"] = String(symmetry)
+            request["frequency_hz"] = k * 343.0 / (2pi)
+            key = "$(request["domain_key"])|Float64|cpu|$symmetry|q4|pressure_gradient_v1"
+            fine = core.tensor_triangle_rule(Float64, 20)
+            reference = core.evaluate_galerkin_field_gradient_cpu(points, mesh, pressure, neumann, k,
+                core.build_field_evaluation_cache(mesh, fine; symmetry_mode=symmetry); symmetry_mode=symmetry, rule=fine)
+            try
+                solve() = driver.evaluate_bem_field_request(request, joinpath(directory, "request.json"))
+                planned = solve()
+                plain = withenv(solve, "BLAB_BEAT_LARGE_PANEL_KH" => "0")
+                error_of(values, point) = norm(values[point, :] - reference[point, :]) / norm(reference[point, :])
+                @test error_of(planned, 1) < 1.0e-3
+                @test error_of(plain, 1) > 1.0e-2
+                @test error_of(planned, 2) < 1.0e-10
+            finally
+                driver.release_bem_field_evaluation_cache!(key)
+            end
+        end
+    end
+end
+
+@testset "Scattering systems and loads use the plan" begin
+    for symmetry in (:off, :ground)
+        mesh = _large_panel_sphere(Float64; symmetry=symmetry, level=1)
+        p1, dp0 = build_p1_space(mesh), build_dp0_space(mesh)
+        rule = triangle_rule(Float64, 4)
+        k = _large_panel_mixed_k(mesh)
+        plan = large_panel_plan(LargePanelRules(mesh, 4), k)
+        mass(a, b) = assemble_l2_identity_matrix(mesh, p1, dp0, rule, a, b; symmetry_mode=symmetry)
+        operators = assemble_regular_galerkin_operators_cpu(mesh, p1, dp0, k, rule;
+            skip_singular=false, singular_order=4, symmetry_mode=symmetry, large_panels=plan)
+        A, B = _LP.burton_miller_neumann_matrices(operators, mass(:p1, :p1), mass(:p1, :dp0), k)
+        weights = [isodd(f) ? 0.26 - 0.81im : 0.0im for f in eachindex(mesh.faces)]
+        loads = [cis(0.17 * f * j) for f in eachindex(mesh.faces), j in 1:2]
+        C = zeros(ComplexF64, length(mesh.faces), length(mesh.vertices))
+        for (f, nodes) in enumerate(mesh.faces), v in nodes
+            C[f, v] = weights[f]
+        end
+        for kernel in (:scalar, :simd)
+            assemble(panels) = assemble_burton_miller_neumann_system_cpu(mesh, p1, dp0, loads, k, rule;
+                identity_p1_p1=nothing, identity_p1_dp0=nothing, robin_weights=weights, singular_order=4,
+                symmetry_mode=symmetry, regular_kernel=kernel, singular_kernel=kernel, large_panels=panels)
+            system = assemble(plan)
+            @test system.matrix ≈ A - B * C rtol = 1.0e-10
+            @test system.rhs ≈ B * loads rtol = 1.0e-10
+            @test norm(assemble(nothing).matrix - system.matrix) > 1.0e-3 * norm(system.matrix)
+        end
+    end
+
+    # The incident flux averaged over a large panel, against the partitioned panel.
+    driver = _LargePanelCompiledDriver
+    core = driver.BeatEngineCore
+    pair, h = _large_panel_pair_mesh(Float64)
+    mesh = core.BoundaryMesh(pair.vertices, pair.faces, pair.physical_tags)
+    fine = core.tensor_triangle_rule(Float64, 20)
+    k = 16.0 / h
+    for ground in (false, true)
+        wave = (direction=normalize(SVector(0.6, 0.5, -0.4)), origin=SVector(0.01, 0.0, 0.02), amplitude=0.7, ground=ground)
+        loads(panels) = driver.scattering_loads(mesh, [wave], Dict(), 1000.0, 343.0, 1.21, 2pi * 1000.0, k; large_panels=panels)[2][1]
+        signed_k = core.outgoing_wavenumber(k)
+        exact = [-2sum(w * driver.incident_normal_gradient(core.local_to_global(vertices, point), normal, wave, signed_k)
+                       for (point, w) in zip(fine.points, fine.weights)) for (vertices, normal) in zip(mesh.face_vertices, mesh.normals)]
+        scale = k * wave.amplitude
+        @test norm(loads(core.large_panel_plan(core.LargePanelRules(mesh), k)) - exact) < 1.0e-4 * scale
+        @test norm(loads(nothing) - exact) > 1.0e-2 * scale
+    end
+end
+
 @testset "CPU compiled and source requests complete with large panels" begin
     driver = _LargePanelCompiledDriver
     json = driver.JSON
