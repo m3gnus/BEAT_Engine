@@ -13,7 +13,8 @@
 #
 # `beat_refine_cpu_lu` is a different tool: it refines a Float64 vector against a
 # Float64 copy of the matrix and reports, without a pass or fail. This one checks
-# the Float32 values that are returned and keeps no second matrix after the LU.
+# the solution against the stored Float32 system, fails above a limit and keeps no
+# second matrix after the LU.
 
 const BEAT_VERIFIED_RESIDUAL_LIMIT = 1e-5
 const BEAT_VERIFIED_RESIDUAL_LIMIT_ENV = "BLAB_METAL_RESIDUAL_LIMIT"
@@ -268,8 +269,9 @@ end
 
 The matrix, the right-hand side and the limit stay the same. The other drives keep their
 Float32 values. `defect` and `residuals` are updated in place and belong to the returned vector.
-Each step must gain at least a factor of two. A system so ill-conditioned that the Float32
-factors no longer describe it does not, and its residual stays above the limit.
+It goes on only while a step gains at least a factor of two. Only a system too ill-conditioned
+for the Float32 factors, with a condition number of about 1e7 in the tests, stays above the limit.
+Below that, a strong resonance is accepted, and the residual of the Float32 copy shows it.
 """
 function _verified_refine_float64!(A, b, x, factorization, defect, residuals, limit)
     solution = ComplexF64.(x)

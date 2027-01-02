@@ -503,16 +503,22 @@ out of a result.
 Near a resonance the pressure can be so large for its drive that rounding it to
 Float32 already exceeds the limit, although the system is well solved. The
 Float64 refinement is for that case. It takes at most four steps with the same
-matrix, factors and limit, and each step must at least halve the residual. An
-ill-conditioned system fails this. The drives that passed before keep their
-Float32 values.
+matrix, factors and limit, and goes on only while each step at least halves the
+residual. It refuses only a system too ill-conditioned for the Float32 factors,
+with a condition number of about 1e7 in the tests. The drives that passed before
+keep their Float32 values.
 
 The limit then applies to the Float64 pressure. Impedances, network velocities
 and combined drives are computed from it. Fields and the returned boundary
 pressure use its Float32 copy, which has not passed the limit. Its residual is
 reported as `float32_copy_relative_residuals`, next to
 `returned_relative_residuals` for the Float64 pressure and `float64_steps`.
-Both keys are absent when no drive needed this.
+Both keys are absent when no drive needed this. A large
+`float32_copy_relative_residuals` means a strong resonance. The rounding of the
+matrix and the errors made while assembling it are amplified there too, and the
+residual does not show that. With transducers the copy's residual is given for
+each part of the motion basis, while fields use the Float32 copy of each
+excitation's combined pressure.
 
 With transducers the limit applies to each part of the motion basis. The
 residual of each excitation's combined pressure is reported as well, computed
