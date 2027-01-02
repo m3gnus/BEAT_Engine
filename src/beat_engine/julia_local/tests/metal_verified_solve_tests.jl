@@ -127,10 +127,15 @@ mktempdir() do directory
             request["frequencies_hz"] = [1000.0, 5000.0, 9000.0]
             return solve(request)
         end
-        withenv("BLAB_BEAT_LARGE_PANEL_KH" => nothing) do
-            @test touching(at(6)) == ["none", "none", "gpu"]
-            @test touching(at(4)) == ["none", "gpu", "gpu"]
-            @test touching(at(0)) == ["none", "none", "none"]
+        for method in ("lu", "gmres")
+            withenv("BLAB_BEAT_LARGE_PANEL_KH" => nothing, "BLAB_BEAT_DENSE_SOLVE" => method) do
+                for (limit, expected) in (6 => ["none", "none", "gpu"], 4 => ["none", "gpu", "gpu"],
+                                          0 => ["none", "none", "none"], nothing => ["none", "gpu", "gpu"])
+                    results = at(limit)
+                    @test touching(results) == expected
+                    @test all(r -> r["diagnostics"]["dense_solve_method"] == method, results)
+                end
+            end
         end
         @test withenv(() -> touching(at(6)), "BLAB_BEAT_LARGE_PANEL_KH" => "4") == ["none", "gpu", "gpu"]
     end
