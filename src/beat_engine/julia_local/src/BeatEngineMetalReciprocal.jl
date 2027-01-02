@@ -233,6 +233,7 @@ function _launch_metal_reciprocal_tiles!(lhs, rhs_partial, q_neumann, q_values, 
     driven = [any(!iszero(q_values[element_dp0[cache.element_indices[position]], drive])
                   for position in ((i - 1) * tile + 1):min(i * tile, face_count), drive in axes(q_values, 2))
               for i in 1:tile_count]
+    # A finer rule always has more points than the base rule.
     large = [panel_tables !== nothing && any(!=(cache.rule_count), view(panel_tables.point_counts, ((i - 1) * tile + 1):min(i * tile, face_count)))
              for i in 1:tile_count]
     block_floats = panel_tables === nothing ? nothing : reinterpret(Float32, blocks)

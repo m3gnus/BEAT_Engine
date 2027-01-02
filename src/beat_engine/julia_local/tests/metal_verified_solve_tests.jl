@@ -97,18 +97,23 @@ mktempdir() do directory
         # The plate's 40 mm panels (57 mm long edge) pass k h = 4 near 3.9 kHz and 6 near 5.8 kHz.
         request["frequencies_hz"] = [1000.0, 5000.0, 9000.0]
         for (limit, expected) in (
-            ("4", ["reciprocal_tiles", "packed_fused", "packed_fused"]),
-            ("6", ["reciprocal_tiles", "reciprocal_tiles", "packed_fused"]),
+            ("4", ["none", "gpu", "gpu"]),
+            ("6", ["none", "none", "gpu"]),
         )
             withenv("BLAB_BEAT_LARGE_PANEL_KH" => limit) do
                 touching(results) = [r["diagnostics"]["metal_large_panel_touching"] for r in results]
                 gpu = solve(request)
-                @test kernels(gpu) == expected
-                @test touching(gpu) == [kernel == "reciprocal_tiles" ? "none" : "gpu" for kernel in expected]
+                @test all(==("reciprocal_tiles"), kernels(gpu))
+                @test touching(gpu) == expected
                 host = withenv(() -> solve(request), "BLAB_METAL_LARGE_PANEL_TOUCHING" => "cpu")
-                @test touching(host) == [kernel == "reciprocal_tiles" ? "none" : "cpu" for kernel in expected]
+                @test touching(host) == replace(expected, "gpu" => "cpu")
                 for (a, b) in zip(gpu, host)
                     @test relative(values(a), values(b)) < 1e-4
+                end
+                stock = withenv(() -> solve(request), "BLAB_METAL_RECIPROCAL_TILES" => "off")
+                @test all(==("packed_fused"), kernels(stock))
+                for (a, b) in zip(gpu, stock)
+                    @test relative(values(a), values(b)) < 1e-5
                 end
             end
         end

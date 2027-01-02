@@ -548,12 +548,15 @@ The stock kernels evaluate every pair of panels twice, once in each direction. T
 reciprocal tiles evaluate it once and write both directions. Nothing is assumed
 about the symmetry of the assembled system.
 
-They run with the 6-point regular rule (`quadrature_order: 4`) when a frequency
-needs neither the near correction nor large-panel integration. At every other
-frequency the stock kernels take the regular pairs. Touching pairs of large
-panels have their own GPU pass (next section). `metal_regular_kernel` in each
-result says which ran: `reciprocal_tiles` or `packed_fused`. A smaller
-`BLAB_BEAT_LARGE_PANEL_KH` therefore leaves fewer frequencies to the tiles.
+They run with the 6-point regular rule (`quadrature_order: 4`) when the near
+correction is off; otherwise the stock kernels take the regular pairs.
+`metal_regular_kernel` in each result says which ran: `reciprocal_tiles` or
+`packed_fused`.
+
+With large panels (`Large Panels.md`) the tiles still apply the 6-point rule to
+every pair. The stock solve's correction, finer rule minus 6-point rule, is then
+added to each pair of tiles that has a large panel. It is evaluated once per
+direction. Touching pairs of large panels have their own GPU pass (next section).
 
 The two kernels sum in different orders, so their results differ by Float32
 rounding. macOS compiles the tile kernels from source on first use; nothing
