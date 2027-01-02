@@ -271,6 +271,22 @@ end
     @test !haskey(Core_._metal_reciprocal_tables, cache.gather_tables)
 end
 
+@testset "concurrent assemblies with large panels agree with single ones" begin
+    s = large_panel_setup(:xy)
+    q = full_drives(s.dp0.global_dof_count)
+    cache = metal_cache(s)
+    wavenumbers = collect(large_panel_wavenumbers(s))
+    assembled(k) = metal_system(s, cache, q, k; large_panels=large_panel_plan(LargePanelRules(s.mesh, 4), k),
+        gpu_touching_panels=true, reciprocal_tiles=true)
+    alone = assembled.(wavenumbers)
+    @test alone[1].matrix != alone[2].matrix
+    order = [1, 2, 1, 2]
+    for (i, run) in zip(order, fetch.([Threads.@spawn(assembled(wavenumbers[i])) for i in order]))
+        @test run.matrix == alone[i].matrix && run.rhs == alone[i].rhs
+    end
+    release_metal_regular_assembly_cache!(cache)
+end
+
 @testset "a failure after the tiles were launched leaves the cache usable: large panels $panels" for panels in (false, true)
     s = panels ? large_panel_setup(:xy) : setup(:xy)
     q = full_drives(s.dp0.global_dof_count)
