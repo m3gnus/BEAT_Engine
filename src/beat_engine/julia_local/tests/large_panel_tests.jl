@@ -19,8 +19,7 @@ const _LP = BeatEngineCore
     @test large_panel_plan(rules, 0.99 * limit / h) === nothing
     plan = large_panel_plan(rules, 16.0 / h)
     @test all(>(0), plan.panel_orders)
-    @test large_panel_summary(plan).panels == 2
-    @test large_panel_summary(nothing) == (panels=0, max_kh=nothing, max_order=0)
+    @test count(!=(0), plan.panel_orders) == 2
     # The negative-time convention hands the kernels a negative wavenumber.
     @test large_panel_plan(rules, -16.0 / h).panel_orders == plan.panel_orders
 
@@ -31,6 +30,7 @@ const _LP = BeatEngineCore
     mixed_plan = large_panel_plan(mixed_rules, 0.5 * (limit / minimum(edges) + limit / maximum(edges)))
     @test any(==(0), mixed_plan.panel_orders) && any(>(0), mixed_plan.panel_orders)
     @test issorted(_LP.large_panel_regular_order.(collect(6.5:0.5:40.0)))
+    @test _LP.large_panel_regular_order(3.1) == 4
     @test _LP.large_panel_regular_order(1.0e6) == _LP.BEAT_LARGE_PANEL_MAX_ORDER
     @test _LP.large_panel_singular_order(16.0, 4) == _LP.large_panel_regular_order(16.0) + 1
     @test _LP.large_panel_singular_order(1.0e6, 4) == _LP.BEAT_LARGE_PANEL_MAX_SINGULAR_ORDER == 16

@@ -41,7 +41,8 @@ beat_large_panel_kh_limit() = _large_panel_env("BLAB_BEAT_LARGE_PANEL_KH", 6.0)
 
 # Gauss needs about one point per two radians of phase range. One more keeps every
 # block within 4e-4 of partitioned panels up to k*h = 40; see docs/Large Panels.md.
-large_panel_regular_order(kh::Float64) = min(BEAT_LARGE_PANEL_MAX_ORDER, ceil(Int, kh / 2) + 1)
+# A lower limit never picks an order below 4: order 3 is no better than the base rule.
+large_panel_regular_order(kh::Float64) = clamp(ceil(Int, kh / 2) + 1, 4, BEAT_LARGE_PANEL_MAX_ORDER)
 # One more order holds touching pairs to the same 1e-3; cap the Duffy rule's growth.
 large_panel_singular_order(kh::Float64, base_order::Int) =
     max(base_order, min(BEAT_LARGE_PANEL_MAX_SINGULAR_ORDER, large_panel_regular_order(kh) + 1))
@@ -108,16 +109,6 @@ function large_panel_plan(rules::LargePanelRules{T}, k::Real) where {T<:Abstract
              for order in unique(panel_orders) if order != 0)
     end
     return LargePanelPlan{T}(rules, wavenumber, panel_orders, singular_orders, panel_rules)
-end
-
-"""Panels above the limit, and the mesh's largest k*h, for diagnostics."""
-function large_panel_summary(plan)
-    plan === nothing && return (panels=0, max_kh=nothing, max_order=0)
-    return (
-        panels=count(!=(0), plan.panel_orders),
-        max_kh=plan.k * maximum(plan.rules.max_edges),
-        max_order=maximum(plan.panel_orders),
-    )
 end
 
 # Why a solve path left the correction out, as `large_panel_report` reports it.
