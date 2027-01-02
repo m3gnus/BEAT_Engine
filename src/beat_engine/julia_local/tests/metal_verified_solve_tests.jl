@@ -156,7 +156,9 @@ mktempdir() do directory
                 @test b["diagnostics"]["dense_solve_method"] == "lu"
                 @test relative(values(c), values(b)) < 1e-5
             end
-            # These systems are small: later frequencies may need no more than their starting guess.
+            # The evenly driven octahedron converges in one iteration, so only the plate can stall, and
+            # only at the first frequency: later ones may need no more than their starting guess.
+            request === network && continue
             first_stalled = first(stalled)["diagnostics"]
             @test first_stalled["dense_solve_method"] == "lu" && first_stalled["dense_solve_fell_back"]
             @test first_stalled["dense_solve_fallback_reason"] == "iteration_limit"
