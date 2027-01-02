@@ -120,6 +120,21 @@ mktempdir() do directory
         end
     end
 
+    @testset "a request's own large-panel limit wins over the verified default" begin
+        touching(results) = [r["diagnostics"]["metal_large_panel_touching"] for r in results]
+        function at(limit)
+            request = plate_request(directory; large_panel_kh_limit=limit)
+            request["frequencies_hz"] = [1000.0, 5000.0, 9000.0]
+            return solve(request)
+        end
+        withenv("BLAB_BEAT_LARGE_PANEL_KH" => nothing) do
+            @test touching(at(6)) == ["none", "none", "gpu"]
+            @test touching(at(4)) == ["none", "gpu", "gpu"]
+            @test touching(at(0)) == ["none", "none", "none"]
+        end
+        @test withenv(() -> touching(at(6)), "BLAB_BEAT_LARGE_PANEL_KH" => "4") == ["none", "gpu", "gpu"]
+    end
+
     @testset "near correction is applied at every frequency" begin
         path = joinpath(directory, "slab.msh")
         write(path, Bundle.workload_thin_slab_mesh())

@@ -136,6 +136,7 @@ def ready():
         *((name, {name: value}) for name, value in OPTIONS.items()),
         ("x_ground", {"symmetry": "x_ground"}),
         ("near_correction_above_band", {"near_correction_enabled": True, "near_correction_above_band": "skip"}),
+        ("large_panel_kh_limit", {"large_panel_kh_limit": 6}),
     ],
 )
 def test_option_needs_an_advertising_worker(ready, name, options):
@@ -162,6 +163,17 @@ def test_verified_metal_solve_needs_an_advertising_metal_worker(ready):
     with pytest.raises(WorkerCompatibilityError, match="metal_verified_solve"):
         negotiate_submission(ready, request, "solve")
     request["solver_options"]["metal_verified_solve"] = False
+    negotiate_submission(ready, request, "solve")
+
+
+def test_large_panel_limit_works_on_metal(ready):
+    ready["backends"]["metal"] = {"available": True}
+    request, _ = tube_request(large_panel_kh_limit=4, bem_backend="metal", precision="float32")
+    validate_solve_request(request)
+    negotiate_submission(ready, request, "solve")
+    # Together with the verified solve, whose default it replaces.
+    request["solver_options"]["metal_verified_solve"] = True
+    validate_solve_request(request)
     negotiate_submission(ready, request, "solve")
 
 
@@ -236,6 +248,9 @@ def test_malformed_capability_is_rejected(ready, damage):
         ({"boundary_admittance": {"boundary:source": 0.1}}, "cannot also be"),
         ({"near_correction_above_band": "ignore"}, "must be refuse or skip"),
         ({"complex_k_shift": 0.01}, "requires the complex_k"),
+        ({"large_panel_kh_limit": -1}, "large_panel_kh_limit must be"),
+        ({"large_panel_kh_limit": True}, "large_panel_kh_limit must be"),
+        ({"large_panel_kh_limit": "4"}, "large_panel_kh_limit must be"),
         ({"infinite_baffle_boundary_id": "boundary:mouth", "symmetry": "ground"}, "ground plane"),
         ({"infinite_baffle_boundary_id": "boundary:mouth", "symmetry": "x_ground"}, "ground plane"),
         ({"infinite_baffle_boundary_id": "boundary:none"}, "unknown boundary"),

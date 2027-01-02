@@ -85,6 +85,20 @@ def test_selects_current_formats_and_accepts_future_advertised_versions(ready, p
     assert negotiate_submission(ready, field, "bem_field") == {"protocol_version": 1, "field_array_schema_version": 1}
 
 
+def test_field_limit_requires_an_advertising_worker(ready):
+    for backend in ("cpu", "metal", "cuda"):
+        ready["backends"][backend] = {"available": True}
+    field = {"binary_array_schema_version": 1, "precision": "float32", "large_panel_kh_limit": 6}
+    for backend in ("cpu", "metal"):
+        negotiate_submission(ready, {**field, "bem_backend": backend}, "bem_field")
+    with pytest.raises(WorkerCompatibilityError, match="large_panel_kh_limit"):
+        negotiate_submission(ready, {**field, "bem_backend": "cuda"}, "bem_field")
+    ready.pop("exterior_bem_options")
+    with pytest.raises(WorkerCompatibilityError, match="large_panel_kh_limit"):
+        negotiate_submission(ready, {**field, "bem_backend": "cpu"}, "bem_field")
+    negotiate_submission(ready, {**field, "bem_backend": "cpu", "large_panel_kh_limit": None}, "bem_field")
+
+
 @pytest.mark.parametrize("backend", ["cpu", "cuda", "rocm"])
 def test_gradient_field_requires_explicit_backend_capability(ready, backend):
     ready["backends"][backend] = {"available": True}

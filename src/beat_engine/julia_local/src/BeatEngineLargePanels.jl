@@ -49,6 +49,19 @@ end
 large_panel_default_kh_limit(backend::Symbol; verified::Bool=false) = backend == :metal && !verified ? 6.0 : 4.0
 beat_large_panel_kh_limit(default::Float64=large_panel_default_kh_limit(:cpu)) =
     _large_panel_env("BLAB_BEAT_LARGE_PANEL_KH", default)
+
+"""
+The `large_panel_kh_limit` of a request's options, or `nothing` when it names none.
+It replaces the solve path's default; `BLAB_BEAT_LARGE_PANEL_KH` overrides both. `0` turns the finer rules off.
+"""
+function requested_large_panel_kh_limit(options)
+    value = get(options, "large_panel_kh_limit", nothing)
+    value === nothing && return nothing
+    value isa Real && !(value isa Bool) && isfinite(value) && value >= 0 ||
+        error("large_panel_kh_limit must be a finite number of at least 0.")
+    return Float64(value)
+end
+
 # A solve path without the correction warns only from here: below it the error stays small.
 const BEAT_LARGE_PANEL_WARNING_KH = 6.0
 
@@ -71,7 +84,7 @@ struct LargePanelRules{T<:AbstractFloat}
     face_vertices::Vector{NTuple{3,SVector{3,T}}}
     max_edges::Vector{Float64}
     singular_order::Int
-    # The k*h limit of the solve path that uses these rules, unless the environment overrides it.
+    # The k*h limit of the request or else of the solve path, unless the environment overrides it.
     default_kh_limit::Float64
     panel_rules::Dict{Int,TriangleRule{T}}
     # Keyed by order, element set and the static near-correction plan the cache leaves out (0: none).
@@ -83,13 +96,17 @@ struct LargePanelRules{T<:AbstractFloat}
 end
 
 # Field evaluation reads panel rules only, so it can leave the Duffy order out.
-function LargePanelRules(mesh::BoundaryMesh{T}, singular_order::Int=4; backend::Symbol=:cpu, verified::Bool=false) where {T<:AbstractFloat}
+function LargePanelRules(
+    mesh::BoundaryMesh{T}, singular_order::Int=4;
+    backend::Symbol=:cpu, verified::Bool=false, kh_limit::Union{Nothing,Real}=nothing,
+) where {T<:AbstractFloat}
     max_edges = [
         maximum(norm(SVector{3,Float64}(vertices[a]) - SVector{3,Float64}(vertices[b])) for (a, b) in ((1, 2), (2, 3), (3, 1)))
         for vertices in mesh.face_vertices
     ]
     return LargePanelRules{T}(
-        mesh.face_vertices, max_edges, singular_order, large_panel_default_kh_limit(backend; verified),
+        mesh.face_vertices, max_edges, singular_order,
+        Float64(something(kh_limit, large_panel_default_kh_limit(backend; verified))),
         Dict{Int,TriangleRule{T}}(), Dict{Tuple{Int,Vector{Int},Int},SingularCorrectionCache{T}}(),
         Dict{Tuple{Int,SVector{3,Int},Vector{Int},Int},BeatCpuImageSingularCache{T}}(), IdDict{Any,Int}(), ReentrantLock(),
     )
