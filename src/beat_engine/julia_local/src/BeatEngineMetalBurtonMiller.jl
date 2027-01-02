@@ -693,7 +693,7 @@ function assemble_burton_miller_neumann_system_metal(
     duffy_pipeline = gpu_touching_panels ? _metal_duffy_plan_pipeline(large_panels, near_static, T) : nothing
     touching = duffy_pipeline === nothing ? nothing : (; pipeline=duffy_pipeline, plan=large_panels, mesh)
     tables = reciprocal === nothing ? _metal_fused_gather_tables(device_cache) : reciprocal.gather
-    lhs = rhs = rhs_partial = blocks = nothing
+    lhs = rhs = rhs_partial = blocks = panel_tables = nothing
     succeeded = false
     stage_timings = Dict{String,Float64}()
     try
@@ -735,16 +735,16 @@ function assemble_burton_miller_neumann_system_metal(
             end
             panel_tables = large_panels === nothing ? nothing :
                 _metal_large_panel_tables(large_panels, rule, device_cache.element_indices; host_touching=touching === nothing)
-            try
-                if reciprocal === nothing
-                    _launch_metal_fused_pair_kernels!(lhs, rhs_partial, d_q, device_cache, k, transforms, blocks, stage_timings, panel_tables)
-                else
-                    _launch_metal_reciprocal_tiles!(lhs, rhs_partial, d_q, q_host isa MtlArray ? Array(q_host) : q_host,
-                        device_cache, k, transforms, reciprocal, blocks, panel_tables)
-                end
-                Metal.synchronize()
-            finally
-                panel_tables === nothing || _release_metal_large_panel_tables!(panel_tables)
+            if reciprocal === nothing
+                _launch_metal_fused_pair_kernels!(lhs, rhs_partial, d_q, device_cache, k, transforms, blocks, stage_timings, panel_tables)
+            else
+                _launch_metal_reciprocal_tiles!(lhs, rhs_partial, d_q, q_host isa MtlArray ? Array(q_host) : q_host,
+                    device_cache, k, transforms, reciprocal, blocks, panel_tables)
+            end
+            Metal.synchronize()
+            if panel_tables !== nothing
+                _release_metal_large_panel_tables!(panel_tables)
+                panel_tables = nothing
             end
         end
         timing !== nothing && (timing["metal_fused_regular_kernel"] = kernel_elapsed)
@@ -874,7 +874,7 @@ function assemble_burton_miller_neumann_system_metal(
             touching_panels=large_panels === nothing ? :none : touching === nothing ? :cpu : :gpu,
         )
     finally
-        if (reciprocal_tiles || gpu_touching_panels) && !succeeded
+        if (reciprocal_tiles || gpu_touching_panels || panel_tables !== nothing) && !succeeded
             # Launched work may still be running; wait for it before its buffers are freed.
             try
                 Metal.synchronize()
@@ -882,6 +882,8 @@ function assemble_burton_miller_neumann_system_metal(
                 # The failure that brought us here is the one to report.
             end
         end
+        # Still held only when the regular pass failed.
+        panel_tables === nothing || _release_metal_large_panel_tables!(panel_tables)
         if blocks !== nothing
             reciprocal !== nothing && succeeded ? _return_metal_reciprocal_scratch!(reciprocal, blocks) : Metal.unsafe_free!(blocks)
         end

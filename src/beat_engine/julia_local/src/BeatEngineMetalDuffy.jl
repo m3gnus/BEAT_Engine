@@ -95,6 +95,9 @@ end
 _release_metal_touching_pairs!(cache) =
     (lock(() -> delete!(_metal_touching_pairs, cache.gather_tables), _metal_packed_cache_lock); nothing)
 
+# Whether `points` more need a new command buffer to keep to `limit`, and how many it then holds.
+_metal_queue_points(queued, points, limit) = queued + points > limit ? (true, points) : (false, queued + points)
+
 # Points of one pair: `duffy_rule`'s regions for the kind, times `order` in four dimensions.
 _metal_duffy_points(order::Int, kind::Int) = (6, 5, 2)[kind] * order^4
 
@@ -115,8 +118,7 @@ function _metal_duffy_launches(plan::LargePanelPlan, pairs::Vector{MetalTouching
         pair_points = _metal_duffy_points(order, kind)
         for part in Iterators.partition(groups[(order, kind)], max(1, floor(Int, max_points / pair_points)))
             points = length(part) * pair_points
-            submit = queued + points > max_points
-            queued = submit ? points : queued + points
+            submit, queued = _metal_queue_points(queued, points, max_points)
             push!(launches, (order, kind, part, submit))
         end
     end

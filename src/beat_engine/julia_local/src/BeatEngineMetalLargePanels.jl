@@ -13,7 +13,8 @@
 # GPU (BeatEngineMetalDuffy.jl) they are skipped. The static near correction's pairs are
 # skipped, by the same bitmap the fused kernels read.
 
-# One launch stays below this many point pairs. A chunk can be all large panels.
+# One launch stays below this many point pairs, and so does one command buffer of the tiles'
+# corrections. A chunk can be all large panels.
 const _METAL_LARGE_PANEL_LAUNCH_POINT_PAIRS = 1.5e9
 
 struct MetalLargePanelTables
@@ -140,13 +141,20 @@ end
 
 # The same corrections for the tile pair (i, j) of the reciprocal tiles, into their scratch
 # (`blocks`, seen as Float32). One pass per direction, or one for both on a tile paired with itself.
-function _launch_metal_large_panel_tile!(blocks, packed, cache, gather, tables::MetalLargePanelTables, k, transforms, i::Int, j::Int)
+# `queued` is the point pairs in the open command buffer, kept over the tile pairs; the other tile
+# launches have few and are not counted.
+function _launch_metal_large_panel_tile!(blocks, packed, cache, gather, tables::MetalLargePanelTables, k, transforms, i::Int, j::Int,
+                                         queued::Base.RefValue{Float64}=Ref(0.0))
     tile, element_count = gather.chunk_size, length(cache.element_indices)
     range(index) = ((index - 1) * tile + 1):min(index * tile, element_count)
     tile_x, tile_y = _metal_atomic_tile()
     for (tests, trials, mode) in (i == j ? ((range(i), range(i), 2),) : ((range(i), range(j), 0), (range(j), range(i), 1)))
         for (span_start, span_count, test_start, test_count) in _metal_large_panel_spans(tables, first(trials), length(trials), tests),
             (pair_offsets, singular_trial_indices, skip_mode, signs...) in transforms
+            points(start, count) = Float64(sum(@view tables.point_counts[start:(start + count - 1)]))
+            submit, queued[] = _metal_queue_points(queued[], points(span_start, span_count) * points(test_start, test_count),
+                _METAL_LARGE_PANEL_LAUNCH_POINT_PAIRS)
+            submit && Metal.flush!(Metal.global_queue(Metal.device()))
             Metal.@metal threads=(tile_x, tile_y) groups=(cld(test_count, tile_x), cld(span_count, tile_y)) _metal_large_panel_tile_kernel!(
                 blocks, tables.points4, tables.coords4, tables.offsets, packed.normals4, cache.areas, packed.curls4,
                 cache.faces, gather.elements,

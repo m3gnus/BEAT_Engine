@@ -138,6 +138,9 @@ end
     counts = fill(10_000, length(cache.element_indices))
     split = Core_.MetalLargePanelTables(tables.points4, tables.coords4, tables.offsets, counts, sum(counts), true)
     @test length(Core_._metal_large_panel_spans(split, 33, 32, 1:32)) > 2
+    limit = Core_._METAL_LARGE_PANEL_LAUNCH_POINT_PAIRS
+    @test Core_._metal_queue_points(0.6limit, 0.4limit, limit) == (false, limit)
+    @test Core_._metal_queue_points(0.6limit, 0.5limit, limit) == (true, 0.5limit)
     for (i, j) in ((with[1], with[1]), (with[1], with[2]), minmax(with[1], without[1]))
         expected = scratch(tables, i, j)
         @test !iszero(expected)
@@ -231,6 +234,39 @@ end
     end
     after = tiles()
     @test after.matrix == expected.matrix && after.rhs == expected.rhs
+    release_metal_regular_assembly_cache!(cache)
+end
+
+@testset "a failed frequency frees its large-panel tables after the GPU has finished with them" begin
+    s = large_panel_setup(:xy)
+    q, k = full_drives(s.dp0.global_dof_count), last(large_panel_wavenumbers(s))
+    large_panels = large_panel_plan(LargePanelRules(s.mesh, 4), k)
+    cache = metal_cache(s)
+    # Records, at each release of the tables, whether the queue was empty, and then releases them.
+    idle, before = Bool[], Base.get_world_counter()
+    @eval Core_ function _release_metal_large_panel_tables!(tables::MetalLargePanelTables)
+        queue = Metal.global_queue(Metal.device())
+        push!($idle, queue.cmdbuf === nothing && isempty(queue.cleanups))
+        return Base.invoke_in_world($before, _release_metal_large_panel_tables!, tables)
+    end
+    run(; kwargs...) = Base.invokelatest(metal_system, s, cache, q, k; large_panels, gpu_touching_panels=true, kwargs...)
+    for (reciprocal_tiles, node_offsets) in (
+        (true, () -> Core_._metal_reciprocal_tables_for(cache, 32).gather.chunk_node_offsets),
+        (false, () -> Core_._metal_fused_gather_tables(cache).chunk_node_offsets),
+    )
+        # The stock kernels need a second chunk to have work in flight when they fail.
+        withenv(TILES => "32", "BLAB_METAL_GATHER_BUDGET_MB" => reciprocal_tiles ? nothing : "1") do
+            empty!(idle)
+            expected = run(; reciprocal_tiles)
+            @test idle == [true]
+            nodes = node_offsets()
+            last_offset = pop!(nodes)
+            @test_throws BoundsError run(; reciprocal_tiles)
+            @test idle == [true, true]
+            push!(nodes, last_offset)
+            @test run(; reciprocal_tiles).matrix == expected.matrix
+        end
+    end
     release_metal_regular_assembly_cache!(cache)
 end
 
