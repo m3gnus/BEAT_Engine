@@ -1241,8 +1241,12 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
         "\"direct_system\", with the default BLAB_METAL assembly, singular and regular kernel modes. " *
         "Change those settings or turn metal_verified_solve off.",
     )
-    # Read before any assembly, so that a wrong limit fails the request at once.
-    metal_verified && BeatEngineCore.beat_verified_residual_limit()
+    if metal_verified
+        # Read before any assembly, so that a wrong setting fails the request at once.
+        BeatEngineCore.beat_verified_residual_limit()
+        BeatEngineCore.metal_reciprocal_tile_setting()
+        BeatEngineCore.metal_touching_on_gpu()
+    end
     near_options = BeatEngineCore.near_correction_static_options(options)
     near_options === nothing || BeatEngineCore.require_near_correction_static_backend(backend)
     assembly_mode = direct_cpu_assembly || direct_cuda_assembly || direct_metal_assembly ? "direct_system" : "operator_matrices"

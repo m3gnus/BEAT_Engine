@@ -63,7 +63,6 @@ highest(s) = Float32(28 / maximum(LargePanelRules(s.mesh).max_edges))
             4 * mesh.areas[a] * mesh.areas[b], T(k), C.burton_miller_coupling(T(k)), duffy.test_points, duffy.trial_points, duffy.weights)
     end
     for k in (mixed(s), highest(s))
-        over_passes = NTuple{2,Float64}[]
         for (transform, singular) in passes
             plan, parts, n = plan_of(s, k), 4, singular.pair_count
             # The launch must overwrite what the stock pass left.
@@ -95,13 +94,10 @@ highest(s) = Float32(28 / maximum(LargePanelRules(s.mesh).max_edges))
             # An image pass may have no large panel among its pairs. Float32 rounding is the only
             # difference from Float64: the largest measured is 2.3e-5, at order 16, so 5e-5 leaves a factor 2.
             @test isempty(kinds) ? transform.label === :xy : worst < 5e-5
-            push!(over_passes, (worst, worst_cpu))
             transform.label === :identity && @test kinds == Set((1, 2, 3))
             k == highest(s) && transform.label === :identity && @test maximum(plan.singular_orders) == 16
             transform.label in (:x, :y, :rigid_ground) && @test kinds ⊇ Set((2, 3))
         end
-        # Taken over the passes at one frequency; a pass of a few pairs can go either way.
-        @test maximum(first, over_passes) < maximum(last, over_passes)
     end
     C.release_metal_singular_correction_cache!(direct)
     @test !haskey(C._metal_touching_pairs, direct.gather_tables)

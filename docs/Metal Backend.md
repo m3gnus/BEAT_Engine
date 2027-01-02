@@ -623,11 +623,16 @@ large panels.
 | 5,312 | 4 | 9.38 (9.18-9.75) | 7.10 (6.83-7.31) | 8.30 / 5.72 s | 1,702 / 1,708 | 1.1e-6 | 2.1e-7 |
 | 5,312 | 6 | 7.59 (7.37-7.92) | 6.39 (6.08-7.04) | 6.29 / 4.89 s | 1,660 / 1,660 | 8.4e-7 | 1.3e-7 |
 
-Dense solve times did not depend on this: 0.4 s and 5 s. Against CPU Float64
-without far pairs, at 16 and 20 kHz and both limits, the errors are at most 9.1e-5
-in pressure and 6.7e-7 in loads. Single pair blocks can be further off, up to 5e-3
-of the block. These belong to large panels far apart (`k` times the distance above
-100), whose integral nearly cancels, so the block is small beside the others.
+Dense solve times did not depend on this: 0.4 s and 5 s.
+
+Against CPU Float64 without far pairs the errors are at most 9.1e-5 in pressure
+and 6.7e-7 in loads. That covers only 16 and 20 kHz, at both limits. The table of
+33 frequencies above has larger errors at limit 4, where the CPU solve used far pairs.
+
+Single pair blocks can be further off. The largest seen is 5e-3 of the block, in a
+sample of pairs, so it is not a bound. These belong to large panels far apart (`k`
+times the distance above 100), whose integral nearly cancels, so the block is small
+beside the others. This is an assembly error, which the residual check cannot see.
 
 #### Touching large panels
 

@@ -203,8 +203,14 @@ mktempdir() do directory
             results, failure = run_request(plate_request(directory; verified=false, metal_verified_solve=true, options...))
             @test isempty(results) && occursin(message, sprint(showerror, failure))
         end
-        results, failure = withenv(() -> run_request(plate_request(directory)), "BLAB_METAL_RESIDUAL_LIMIT" => "1e-3")
-        @test isempty(results) && occursin("BLAB_METAL_RESIDUAL_LIMIT", sprint(showerror, failure))
+        # Wrong settings, also where no frequency would use them: this request has no large panels.
+        for (name, value) in ("BLAB_METAL_RESIDUAL_LIMIT" => "1e-3", "BLAB_METAL_RECIPROCAL_TILES" => "yes",
+                              "BLAB_METAL_LARGE_PANEL_TOUCHING" => "gpu")
+            results, failure = withenv(() -> run_request(plate_request(directory)), name => value)
+            @test isempty(results) && occursin(name, sprint(showerror, failure))
+            # An ordinary solve does not read them.
+            @test length(withenv(() -> solve(plate_request(directory; verified=false)), name => value)) == length(FREQUENCIES)
+        end
     end
 
     @testset "driver networks use the same checked columns" begin
