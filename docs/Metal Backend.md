@@ -555,8 +555,9 @@ correction is off; otherwise the stock kernels take the regular pairs.
 
 With large panels (`Large Panels.md`) the tiles still apply the 6-point rule to
 every pair. The stock solve's correction, finer rule minus 6-point rule, is then
-added to each pair of tiles that has a large panel. It is evaluated once per
-direction. Touching pairs of large panels have their own GPU pass (next section).
+added to each pair of tiles that has a large panel. It too is evaluated once for
+both directions, by kernels that share the tiles' pair functions. Touching pairs
+of large panels have their own GPU pass (next section).
 
 The two kernels sum in different orders, so their results differ by Float32
 rounding. macOS compiles the tile kernels from source on first use; nothing
@@ -574,7 +575,8 @@ stock kernels at frequencies with large panels:
 | 6 | 2.16 (2.12-2.20) | 2.18 (2.13-2.29) | 1.44 (1.39-1.56) | 30 of 33 |
 
 Using the tiles at the large-panel frequencies too, on the same kind of sweep and
-machine: median and range of six solves, two in each of three interleaved runs,
+machine. In this comparison the tiles still evaluated the correction once per
+direction. Median and range of six solves, two in each of three interleaved runs,
 in seconds.
 
 | Triangles | `BLAB_BEAT_LARGE_PANEL_KH` | Stock kernels there | Tiles there | Frequencies with large panels |
@@ -607,6 +609,23 @@ same largest error at any frequency to two digits:
 | 5,312 | 6 | 9.1e-5 | 1.7e-6 |
 
 The CPU solves at limit 4 used far pairs, which have an error of their own.
+
+Evaluating the correction once for both directions instead of once per direction,
+in another three interleaved runs of the same kind. Nothing changes at a frequency
+without large panels.
+
+| Triangles | Limit | Once per direction | Once for both | Assembly | Peak MiB | Pressure | Loads |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1,834 | 4 | 2.94 (2.89-3.02) | 1.96 (1.92-1.98) | 2.75 / 1.81 s | 1,236 / 1,268 | 6.3e-7 | 1.9e-7 |
+| 1,834 | 6 | 2.55 (2.49-2.68) | 1.82 (1.80-1.86) | 2.35 / 1.65 s | 1,233 / 1,280 | 6.4e-7 | 1.7e-7 |
+| 5,312 | 4 | 9.38 (9.18-9.75) | 7.10 (6.83-7.31) | 8.30 / 5.72 s | 1,702 / 1,708 | 1.1e-6 | 2.1e-7 |
+| 5,312 | 6 | 7.59 (7.37-7.92) | 6.39 (6.08-7.04) | 6.29 / 4.89 s | 1,660 / 1,660 | 8.4e-7 | 1.3e-7 |
+
+Dense solve times did not depend on this: 0.4 s and 5 s. Against CPU Float64
+without far pairs, at 16 and 20 kHz and both limits, the errors are at most 9.1e-5
+in pressure and 6.7e-7 in loads. Single pair blocks can be further off, up to 5e-3
+of the block. These belong to large panels far apart (`k` times the distance above
+100), whose integral nearly cancels, so the block is small beside the others.
 
 #### Touching large panels
 
