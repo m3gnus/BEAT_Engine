@@ -7,12 +7,17 @@
 # once per chunk and needs no gather of its own. A pair of small panels returns
 # straight away and those blocks are untouched.
 #
-# Image-touching pairs are not skipped here, unlike in the fused kernels: the
-# host's singular correction takes the same form as on the CPU, which assumes
-# the regular correction reached them. The static near correction's pairs are
+# Image-touching pairs are not skipped here, unlike in the fused kernels, when the
+# host integrates them: its singular correction takes the same form as on the CPU,
+# which assumes the regular correction reached them. With the touching pairs on the
+# GPU (BeatEngineMetalDuffy.jl) they are skipped. The static near correction's pairs are
 # skipped, by the same bitmap the fused kernels read.
+#
+# The reciprocal tiles have their own kernels for this, which serve both directions of a pair at
+# once (`panel_blocks` in BeatEngineMetalReciprocalKernels.jl). They read the tables built here.
 
-# One launch stays below this many point pairs. A chunk can be all large panels.
+# One launch stays below this many point pairs, and so does one command buffer of the tiles'
+# corrections. A chunk can be all large panels.
 const _METAL_LARGE_PANEL_LAUNCH_POINT_PAIRS = 1.5e9
 
 struct MetalLargePanelTables
@@ -21,9 +26,10 @@ struct MetalLargePanelTables
     offsets     # Int32 per face: fine start, fine stop, base start, base stop
     point_counts::Vector{Int}   # fine points per element position
     total_points::Int
+    host_touching::Bool         # the host corrects the touching pairs
 end
 
-function _metal_large_panel_tables(plan::LargePanelPlan, base_rule::TriangleRule, element_indices)
+function _metal_large_panel_tables(plan::LargePanelPlan, base_rule::TriangleRule, element_indices; host_touching::Bool=true)
     mesh_vertices = plan.rules.face_vertices
     face_count = length(mesh_vertices)
     offsets = Vector{Int32}(undef, 4face_count)
@@ -49,7 +55,7 @@ function _metal_large_panel_tables(plan::LargePanelPlan, base_rule::TriangleRule
     try
         device_points = MtlArray(points)
         device_coords = MtlArray(coords)
-        return MetalLargePanelTables(device_points, device_coords, MtlArray(offsets), point_counts, sum(point_counts))
+        return MetalLargePanelTables(device_points, device_coords, MtlArray(offsets), point_counts, sum(point_counts), host_touching)
     catch
         device_points === nothing || Metal.unsafe_free!(device_points)
         device_coords === nothing || Metal.unsafe_free!(device_coords)
@@ -66,12 +72,14 @@ end
 
 # Trial positions per launch. Split the test positions by point count when a
 # trial panel alone exceeds the budget; runs of small panels pack together.
-function _metal_large_panel_spans(tables::MetalLargePanelTables, chunk_start::Int, chunk_count::Int)
+function _metal_large_panel_spans(tables::MetalLargePanelTables, chunk_start::Int, chunk_count::Int,
+                                  tests::UnitRange{Int}=1:length(tables.point_counts))
+    total_points = length(tests) == length(tables.point_counts) ? tables.total_points : sum(@view tables.point_counts[tests])
     trial_spans = Tuple{Int,Int}[]
     first_position = chunk_start
     point_pairs = 0.0
     for position in chunk_start:(chunk_start + chunk_count - 1)
-        cost = Float64(tables.point_counts[position]) * tables.total_points
+        cost = Float64(tables.point_counts[position]) * total_points
         if position > first_position && point_pairs + cost > _METAL_LARGE_PANEL_LAUNCH_POINT_PAIRS
             push!(trial_spans, (first_position, position - first_position))
             first_position = position
@@ -83,16 +91,16 @@ function _metal_large_panel_spans(tables::MetalLargePanelTables, chunk_start::In
     spans = NTuple{4,Int}[]
     for (trial_start, trial_count) in trial_spans
         trial_points = sum(@view tables.point_counts[trial_start:(trial_start + trial_count - 1)])
-        test_span_count = ceil(Int, Float64(trial_points) * tables.total_points / _METAL_LARGE_PANEL_LAUNCH_POINT_PAIRS)
+        test_span_count = ceil(Int, Float64(trial_points) * total_points / _METAL_LARGE_PANEL_LAUNCH_POINT_PAIRS)
         if test_span_count == 1
-            push!(spans, (trial_start, trial_count, 1, length(tables.point_counts)))
+            push!(spans, (trial_start, trial_count, first(tests), length(tests)))
             continue
         end
         test_point_limit = floor(Int, _METAL_LARGE_PANEL_LAUNCH_POINT_PAIRS / trial_points)
-        test_point_target = cld(tables.total_points, test_span_count)
-        test_start = 1
+        test_point_target = cld(total_points, test_span_count)
+        test_start = first(tests)
         test_points = 0
-        for position in eachindex(tables.point_counts)
+        for position in tests
             cost = tables.point_counts[position]
             if position > test_start && (test_points >= test_point_target || test_points + cost > test_point_limit)
                 push!(spans, (trial_start, trial_count, test_start, position - test_start))
@@ -101,10 +109,13 @@ function _metal_large_panel_spans(tables::MetalLargePanelTables, chunk_start::In
             end
             test_points += cost
         end
-        push!(spans, (trial_start, trial_count, test_start, length(tables.point_counts) + 1 - test_start))
+        push!(spans, (trial_start, trial_count, test_start, last(tests) + 1 - test_start))
     end
     return spans
 end
+
+_metal_large_panel_skip_mode(tables::MetalLargePanelTables, skip_mode::Int32) =
+    tables.host_touching && skip_mode == Int32(1) ? Int32(2) : skip_mode
 
 function _launch_metal_large_panel_kernels!(blocks, packed, cache, gather_tables, tables::MetalLargePanelTables, k, transforms,
     chunk_start, chunk_count, pair_stride, tile_x, tile_y)
@@ -113,7 +124,7 @@ function _launch_metal_large_panel_kernels!(blocks, packed, cache, gather_tables
     for (transform_number, transform) in enumerate(transforms)
         (pair_offsets, singular_trial_indices, skip_mode, trial_sign_x, trial_sign_y, trial_sign_z,
          trial_curl_sign_x, trial_curl_sign_y, trial_curl_sign_z) = transform
-        panel_skip_mode = skip_mode == Int32(1) ? Int32(2) : skip_mode
+        panel_skip_mode = _metal_large_panel_skip_mode(tables, skip_mode)
         # The static near correction's pairs are its alone, as in the fused kernels.
         near_bits, near_row_words = _metal_near_static_bitmap(cache, transform_number)
         for (span_start, span_count, test_start, test_count) in spans
@@ -162,33 +173,23 @@ end
     return acc
 end
 
-function _metal_large_panel_blocks_kernel!(
-    blocks, points4, coords4, offsets, normals4, areas, curls4, faces, elements,
-    element_count::Int32, test_offset::Int32, test_count::Int32,
-    chunk_start::Int32, span_offset::Int32, span_count::Int32, pair_stride::Int32,
-    k, inverse_k, face_count::Int32, pair_offsets, singular_trial_indices, skip_mode,
+# Fine start, fine stop, base start, base stop of one face's points.
+@inline function _metal_large_panel_ranges(offsets, face::Int32)
+    first_entry = (face - Int32(1)) * Int32(4)
+    @inbounds return (Int32(offsets[first_entry + Int32(1)]), Int32(offsets[first_entry + Int32(2)]),
+        Int32(offsets[first_entry + Int32(3)]), Int32(offsets[first_entry + Int32(4)]))
+end
+
+# A small panel's fine range is its base range.
+@inline _metal_large_panel_is_small(ranges) = ranges[1][1] == ranges[1][3] && ranges[2][1] == ranges[2][3]
+
+# The pair's blocks with the fine rules minus those with the base rule.
+@inline function _metal_large_panel_pair_correction(
+    points4, coords4, ranges, normals4, areas, curls4, test_index::Int32, trial_index::Int32, k, inverse_k,
     trial_sign_x, trial_sign_y, trial_sign_z, trial_curl_sign_x, trial_curl_sign_y, trial_curl_sign_z,
-    near_bits, near_row_words::Int32,
 )
-    position = thread_position_in_grid_2d()
-    test_position = Int32(position.x) + test_offset
-    trial_local = Int32(position.y) + span_offset
-    (Int32(position.x) > test_count || Int32(position.y) > span_count) && return nothing
-    @inbounds test_index = Int32(elements[test_position])
-    @inbounds trial_index = Int32(elements[chunk_start + trial_local - Int32(1)])
-    @inbounds test_fine_start = Int32(offsets[(test_index - Int32(1)) * Int32(4) + Int32(1)])
-    @inbounds test_fine_stop = Int32(offsets[(test_index - Int32(1)) * Int32(4) + Int32(2)])
-    @inbounds test_base_start = Int32(offsets[(test_index - Int32(1)) * Int32(4) + Int32(3)])
-    @inbounds test_base_stop = Int32(offsets[(test_index - Int32(1)) * Int32(4) + Int32(4)])
-    @inbounds trial_fine_start = Int32(offsets[(trial_index - Int32(1)) * Int32(4) + Int32(1)])
-    @inbounds trial_fine_stop = Int32(offsets[(trial_index - Int32(1)) * Int32(4) + Int32(2)])
-    @inbounds trial_base_start = Int32(offsets[(trial_index - Int32(1)) * Int32(4) + Int32(3)])
-    @inbounds trial_base_stop = Int32(offsets[(trial_index - Int32(1)) * Int32(4) + Int32(4)])
-    # A small panel's fine range is its base range.
-    test_fine_start == test_base_start && trial_fine_start == trial_base_start && return nothing
-    _metal_pair_is_skipped(faces, face_count, test_index, trial_index, pair_offsets, singular_trial_indices, skip_mode) && return nothing
-    _metal_pair_is_near_static(near_bits, near_row_words, test_index, trial_index) && return nothing
     T = typeof(k)
+    test, trial = ranges
     @inbounds tn = normals4[test_index]
     @inbounds rn = normals4[trial_index]
     test_nx = tn[1].value
@@ -203,14 +204,38 @@ function _metal_large_panel_blocks_kernel!(
         SVector(trial_sign_x, trial_sign_y, trial_sign_z), inverse_k, inverse_k * k * k * normal_product)
     acc = (zero(SVector{9,T}), zero(SVector{9,T}), zero(SVector{3,T}), zero(SVector{3,T}), zero(k), zero(k))
     acc = _metal_large_panel_range_sum(acc, context, points4, coords4,
-        test_fine_start, test_fine_stop, trial_fine_start, trial_fine_stop, one(T))
+        test[1], test[2], trial[1], trial[2], one(T))
     acc = _metal_large_panel_range_sum(acc, context, points4, coords4,
-        test_base_start, test_base_stop, trial_base_start, trial_base_stop, -one(T))
+        test[3], test[4], trial[3], trial[4], -one(T))
     lhs_re, lhs_im, rhs_re, rhs_im, g_total_re, g_total_im = acc
     curl_products = _metal_pair_curl_products4(curls4, test_index, trial_index,
         trial_curl_sign_x, trial_curl_sign_y, trial_curl_sign_z)
     lhs_re -= curl_products * (inverse_k * g_total_im)
     lhs_im += curl_products * (inverse_k * g_total_re)
+    return lhs_re, lhs_im, rhs_re, rhs_im
+end
+
+function _metal_large_panel_blocks_kernel!(
+    blocks, points4, coords4, offsets, normals4, areas, curls4, faces, elements,
+    element_count::Int32, test_offset::Int32, test_count::Int32,
+    chunk_start::Int32, span_offset::Int32, span_count::Int32, pair_stride::Int32,
+    k, inverse_k, face_count::Int32, pair_offsets, singular_trial_indices, skip_mode,
+    trial_sign_x, trial_sign_y, trial_sign_z, trial_curl_sign_x, trial_curl_sign_y, trial_curl_sign_z,
+    near_bits, near_row_words::Int32,
+)
+    position = thread_position_in_grid_2d()
+    test_position = Int32(position.x) + test_offset
+    trial_local = Int32(position.y) + span_offset
+    (Int32(position.x) > test_count || Int32(position.y) > span_count) && return nothing
+    @inbounds test_index = Int32(elements[test_position])
+    @inbounds trial_index = Int32(elements[chunk_start + trial_local - Int32(1)])
+    ranges = _metal_large_panel_ranges(offsets, test_index), _metal_large_panel_ranges(offsets, trial_index)
+    _metal_large_panel_is_small(ranges) && return nothing
+    _metal_pair_is_skipped(faces, face_count, test_index, trial_index, pair_offsets, singular_trial_indices, skip_mode) && return nothing
+    _metal_pair_is_near_static(near_bits, near_row_words, test_index, trial_index) && return nothing
+    lhs_re, lhs_im, rhs_re, rhs_im = _metal_large_panel_pair_correction(
+        points4, coords4, ranges, normals4, areas, curls4, test_index, trial_index, k, inverse_k,
+        trial_sign_x, trial_sign_y, trial_sign_z, trial_curl_sign_x, trial_curl_sign_y, trial_curl_sign_z)
     base = test_position + element_count * (trial_local - Int32(1))
     _metal_add_block!(blocks, base, pair_stride, Int32(0), lhs_re)
     _metal_add_block!(blocks, base, pair_stride, Int32(9), lhs_im)

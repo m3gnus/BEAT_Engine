@@ -114,14 +114,17 @@ function observed_metal_signatures()
             request["solver_options"] = merge(Dict{String,Any}(request["solver_options"]), Dict(
                 "bem_backend" => "metal", "quadrature_order" => 4, "singular_order" => 4,
                 "regular_quadrature_mode" => "fixed", "burton_miller_assembly" => "direct_system"))
-            request = JSON.parse(JSON.json(request))
-            outcome = withenv("BLAB_BEAT_LARGE_PANEL_KH" => "6") do
-                redirect_stdout(devnull) do
-                    Bundle.solve_request(request; event_mode=true)
+            # The verified solve adds the same corrections to the reciprocal tiles.
+            for verified in (false, true)
+                request["solver_options"]["metal_verified_solve"] = verified
+                outcome = withenv("BLAB_BEAT_LARGE_PANEL_KH" => "6") do
+                    redirect_stdout(devnull) do
+                        Bundle.solve_request(JSON.parse(JSON.json(request)); event_mode=true)
+                    end
                 end
+                @test !outcome.cancelled
+                @test outcome.solved_count == 1
             end
-            @test !outcome.cancelled
-            @test outcome.solved_count == 1
         end
     end
     return observed

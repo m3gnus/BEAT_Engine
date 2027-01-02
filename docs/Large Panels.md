@@ -50,15 +50,18 @@ the base rule.
 
 | Stage | CPU | Metal |
 |---|---|---|
-| Regular pairs, fused | the SIMD kernels, called with each class of panels' rule | `_metal_large_panel_blocks_kernel!`, into the pair blocks before the gathers |
+| Regular pairs, fused | the SIMD kernels, called with each class of panels' rule | `_metal_large_panel_blocks_kernel!`, into the pair blocks before the gathers; `panel_blocks` in a verified solve, into the reciprocal tiles' scratch, once for both directions |
 | Regular pairs, four operators | the SIMD kernels | the CPU pass on the host |
-| Touching pairs | the Duffy kernels, with a second order's rules | the same CPU pass on the host |
+| Touching pairs | the Duffy kernels, with a second order's rules | the same CPU pass on the host; on the GPU in a verified solve (`Metal Backend.md`) |
 | Field | a per-frequency source list | the same list on the device |
 
 The subtracted term is the same kernel with negated weights. Image-touching pairs
 take the form the CPU assembly already uses: the regular pass or correction leaves
 them under the fine rule,
 then `(Duffy fine - regular fine) - (Duffy base - regular base)` finishes them.
+A verified Metal solve that integrates touching pairs on the GPU subtracts
+nothing for them, image-touching pairs included: the regular kernels skip these
+pairs, and the singular pass adds their Duffy blocks with the fine rule once.
 
 ## What it covers
 
@@ -171,4 +174,5 @@ the original basis, which shares no code with the rule under test. It also holds
 fused against four-operator assembly under every symmetry, reduced against
 explicit full meshes, touching pairs against order 16, and field sources against
 the same partitioned reference. `tests/metal_large_panel_tests.jl` holds Metal to
-the CPU on hardware.
+the CPU on hardware, and `tests/metal_touching_panel_tests.jl` holds the GPU's
+touching pairs to CPU Float64.

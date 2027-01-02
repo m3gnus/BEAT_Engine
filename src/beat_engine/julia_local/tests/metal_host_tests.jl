@@ -120,6 +120,37 @@ end
     end
 end
 
+@testset "touching pairs of large panels are launched in bounded command buffers" begin
+    # One panel per Duffy order from 5 to 16, and a small one.
+    orders = 5:16
+    corners = [Engine.SVector{3,Float32}(0, 0, 0), Engine.SVector{3,Float32}(1, 0, 0), Engine.SVector{3,Float32}(0, 1, 0)]
+    mesh = Engine.BoundaryMesh(corners, fill((1, 2, 3), 13), ones(Int, 13))
+    plan = Engine.LargePanelPlan{Float32}(Engine.LargePanelRules(mesh), 1.0, [orders .- 1; 0], [orders; 4],
+        Dict{Int,Engine.TriangleRule{Float32}}())
+    limit = Engine._METAL_DUFFY_LAUNCH_POINTS
+    points(launch) = length(launch[3]) * Engine._metal_duffy_points(launch[1], launch[2])
+    # `share` of the limit in each of the 36 groups of one order and kind, and one pair of small panels.
+    function pairs_of(share)
+        pairs = [Engine.MetalTouchingPair(panel, panel, kind, 0) for (panel, order) in enumerate(orders) for kind in 1:3
+                 for _ in 1:floor(Int, share * limit / Engine._metal_duffy_points(order, kind))]
+        return push!(pairs, Engine.MetalTouchingPair(13, 13, 1, 0))
+    end
+    # All groups in one command buffer, four in each, and every group split in two.
+    for (share, launch_count, buffer_count) in ((0.02, 36, 1), (0.24, 36, 9), (1.5, 72, 72))
+        pairs = pairs_of(share)
+        launches = Engine._metal_duffy_launches(plan, pairs)
+        @test first(launches)[4]
+        buffers = Float64[]
+        for launch in launches
+            launch[4] ? push!(buffers, points(launch)) : (buffers[end] += points(launch))
+        end
+        @test maximum(buffers) <= limit
+        @test (length(launches), length(buffers)) == (launch_count, buffer_count)
+        @test sort!([Int(pair[1]) for launch in launches for pair in launch[3]]) == 0:(length(pairs) - 2)
+    end
+    @test isempty(Engine._metal_duffy_launches(plan, pairs_of(0.0)))
+end
+
 @testset "metal operator storage mode" begin
     withenv("BLAB_METAL_OPERATOR_STORAGE" => nothing) do
         @test Engine.metal_operator_storage_mode() === Metal.SharedStorage

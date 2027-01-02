@@ -120,6 +120,7 @@ end
     # Metal objects belong to one process and must never reach the package image.
     @test bundle.BeatEngineCore._metal_tile_kernels[] === nothing
     @test isempty(bundle.BeatEngineCore._metal_reciprocal_tables)
+    @test bundle.BeatEngineCore._metal_duffy_pipeline[] === nothing
 end
 
 @testset "near-correction precompile workload selects both tiers" begin

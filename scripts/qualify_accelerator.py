@@ -72,6 +72,7 @@ if backend == "metal":
         "metal_compiled_near_correction_tests.jl",
         "metal_verified_solve_tests.jl",
         "metal_reciprocal_tile_tests.jl",
+        "metal_touching_panel_tests.jl",
         "metal_kernel_coverage_tests.jl",
         "metal_coupled_precompile_coverage_tests.jl",
     ):

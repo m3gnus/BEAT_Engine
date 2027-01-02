@@ -548,27 +548,150 @@ The stock kernels evaluate every pair of panels twice, once in each direction. T
 reciprocal tiles evaluate it once and write both directions. Nothing is assumed
 about the symmetry of the assembled system.
 
-They run with the 6-point regular rule (`quadrature_order: 4`) when a frequency
-needs neither the near correction nor large-panel integration. Every other
-frequency uses the stock kernels. `metal_regular_kernel` in each result says
-which ran: `reciprocal_tiles` or `packed_fused`. A smaller
-`BLAB_BEAT_LARGE_PANEL_KH` therefore leaves fewer frequencies to the tiles.
+They run with the 6-point regular rule (`quadrature_order: 4`) when the near
+correction is off; otherwise the stock kernels take the regular pairs.
+`metal_regular_kernel` in each result says which ran: `reciprocal_tiles` or
+`packed_fused`.
+
+With large panels (`Large Panels.md`) the tiles still apply the 6-point rule to
+every pair. The stock solve's correction, finer rule minus 6-point rule, is then
+added to each pair of tiles that has a large panel. It too is evaluated once for
+both directions, by kernels that share the tiles' pair functions. Touching pairs
+of large panels have their own GPU pass (next section).
 
 The two kernels sum in different orders, so their results differ by Float32
 rounding. macOS compiles the tile kernels from source on first use; nothing
 prebuilt is installed. `BLAB_METAL_RECIPROCAL_TILES=off` keeps the verified
-solve on the stock kernels.
+solve's regular pairs on the stock kernels.
 
 Measured on an M1 Max with one quarter-symmetric horn, one drive and 33
 frequencies from 200 Hz to 20 kHz, in a warm worker. Median and range of nine
-solves, in seconds, with other work running on the machine:
+solves, in seconds, with other work running on the machine. These solves kept the
+stock kernels at frequencies with large panels:
 
 | `BLAB_BEAT_LARGE_PANEL_KH` | Option off | Verified, stock kernels | Verified, tiles | Frequencies on tiles |
 | --- | --- | --- | --- | --- |
 | 4 | 2.46 (2.41-2.56) | 2.46 (2.42-2.60) | 1.77 (1.71-1.91) | 27 of 33 |
 | 6 (Metal default) | 2.16 (2.12-2.20) | 2.18 (2.13-2.29) | 1.44 (1.39-1.56) | 30 of 33 |
 
-The gain depends on the mesh, the frequencies and the machine.
+Using the tiles at the large-panel frequencies too, on the same kind of sweep and
+machine. In this comparison the tiles still evaluated the correction once per
+direction. Median and range of six solves, two in each of three interleaved runs,
+in seconds.
+
+| Triangles | `BLAB_BEAT_LARGE_PANEL_KH` | Stock kernels there | Tiles there | Frequencies with large panels |
+| --- | --- | --- | --- | --- |
+| 1,834 | 4 | 3.09 (3.06-3.19) | 3.00 (2.94-3.11) | 10 of 33 |
+| 1,834 | 6 | 2.72 (2.67-2.74) | 2.68 (2.61-2.73) | 7 of 33 |
+| 5,312 | 4 | 10.97 (10.78-11.43) | 9.68 (9.36-9.86) | 9 of 33 |
+| 5,312 | 6 | 8.67 (8.57-8.86) | 7.60 (7.45-7.93) | 6 of 33 |
+
+The gain depends on the mesh, the frequencies and the machine. On the smaller
+mesh it is within the spread of the runs. Assembly and dense solve times of the
+same runs, summed over the frequencies (the two overlap), the highest peak memory,
+and the largest difference between the two results at any frequency:
+
+| Triangles | Limit | Assembly, stock / tiles | Solve, stock / tiles | Peak MiB, stock / tiles | Pressure | Loads |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1,834 | 4 | 2.94 / 2.83 s | 0.46 / 0.44 s | 1,273 / 1,274 | 6.7e-7 | 3.0e-7 |
+| 1,834 | 6 | 2.53 / 2.52 s | 0.44 / 0.41 s | 1,235 / 1,251 | 7.5e-7 | 2.7e-7 |
+| 5,312 | 4 | 9.10 / 8.30 s | 5.20 / 5.39 s | 1,686 / 1,725 | 2.2e-6 | 4.2e-7 |
+| 5,312 | 6 | 6.97 / 6.31 s | 4.98 / 5.04 s | 1,665 / 1,637 | 2.4e-6 | 2.2e-7 |
+
+Against a CPU Float64 solve at the same limit, stock kernels and tiles have the
+same largest error at any frequency to two digits:
+
+| Triangles | Limit | Pressure | Loads |
+| --- | --- | --- | --- |
+| 1,834 | 4 | 2.4e-4 | 3.9e-5 |
+| 1,834 | 6 | 6.4e-5 | 1.9e-6 |
+| 5,312 | 4 | 3.8e-3 | 6.0e-5 |
+| 5,312 | 6 | 9.1e-5 | 1.7e-6 |
+
+The CPU solves at limit 4 used far pairs, which have an error of their own.
+
+Evaluating the correction once for both directions instead of once per direction,
+in another three interleaved runs of the same kind. Sweep times are warm medians
+in seconds, with the range. Pressure and loads are the largest relative difference
+between the two variants at any frequency. Nothing changes at a frequency without
+large panels.
+
+| Triangles | Limit | Once per direction | Once for both | Assembly | Peak MiB | Pressure | Loads |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1,834 | 4 | 2.94 (2.89-3.02) | 1.96 (1.92-1.98) | 2.75 / 1.81 s | 1,236 / 1,268 | 6.3e-7 | 1.9e-7 |
+| 1,834 | 6 | 2.55 (2.49-2.68) | 1.82 (1.80-1.86) | 2.35 / 1.65 s | 1,233 / 1,280 | 6.4e-7 | 1.7e-7 |
+| 5,312 | 4 | 9.38 (9.18-9.75) | 7.10 (6.83-7.31) | 8.30 / 5.72 s | 1,702 / 1,708 | 1.1e-6 | 2.1e-7 |
+| 5,312 | 6 | 7.59 (7.37-7.92) | 6.39 (6.08-7.04) | 6.29 / 4.89 s | 1,660 / 1,660 | 8.4e-7 | 1.3e-7 |
+
+Dense solve times did not depend on this: 0.4 s and 5 s. Against CPU Float64
+without far pairs, at 16 and 20 kHz and both limits, the errors are at most 9.1e-5
+in pressure and 6.7e-7 in loads. Single pair blocks can be further off, up to 5e-3
+of the block. These belong to large panels far apart (`k` times the distance above
+100), whose integral nearly cancels, so the block is small beside the others.
+
+#### Touching large panels
+
+Large-panel integration (`Large Panels.md`) gives touching pairs Duffy rules of
+up to order 16. The stock solve runs them on the CPU after the GPU's singular
+pass, as a correction. A verified solve runs them on the GPU instead. They
+replace those pairs' blocks before the singular pass adds them up, so nothing
+is subtracted. Rules and orders are the same.
+
+The kernel builds the vector between two points from the edges at the vertex
+they share, so it never subtracts nearby coordinates. Both passes differ from
+Float64 by Float32 rounding. Worst error of one pair's blocks, against Float64:
+
+| Mesh | GPU | CPU pass |
+| --- | --- | --- |
+| Test ellipsoid, order 16 | 2.3e-5 | 4.0e-5 |
+| 1,834 triangles, 20 kHz | 9.6e-6 | 1.7e-5 |
+| 5,312 triangles, 20 kHz | 3.2e-5 | 3.2e-5 |
+
+The last two rows take every 23rd pair. Over a pass with few pairs either one
+can be the closer.
+
+`metal_large_panel_touching` in each result says where these pairs ran: `gpu`,
+`cpu`, or `none` without large panels. The CPU still does them with the near
+correction on, above order 16, and on a GPU whose SIMD groups are not 32 wide.
+`BLAB_METAL_LARGE_PANEL_TOUCHING=cpu` selects it for comparison.
+
+Whole verified solves of two quarter-symmetric horns on an M1 Max, 33
+frequencies from 200 Hz to 20 kHz, in a warm worker. Median and range of three
+interleaved solves, in seconds:
+
+| Triangles | `BLAB_BEAT_LARGE_PANEL_KH` | Touching pairs on the CPU | On the GPU |
+| --- | --- | --- | --- |
+| 1,834 | 4 | 6.41 (6.32-6.52) | 3.21 (3.08-5.23) |
+| 1,834 | 6 | 5.52 (5.47-5.57) | 2.74 (2.68-2.81) |
+| 5,312 | 4 | 13.72 (13.59-14.07) | 10.94 (10.88-11.22) |
+| 5,312 | 6 | 10.71 (10.54-11.26) | 8.85 (8.54-9.10) |
+
+The same runs' sums, highest peak memory and largest difference, as in the
+previous section. The errors against CPU Float64 are those of that section too.
+
+| Triangles | Limit | Assembly, CPU / GPU | Solve, CPU / GPU | Peak MiB, CPU / GPU | Pressure | Loads |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1,834 | 4 | 6.21 / 2.96 s | 0.46 / 0.62 s | 1,623 / 1,286 | 6.4e-7 | 1.9e-7 |
+| 1,834 | 6 | 5.34 / 2.57 s | 0.41 / 0.45 s | 1,603 / 1,254 | 5.2e-7 | 2.8e-7 |
+| 5,312 | 4 | 12.60 / 9.20 s | 5.29 / 5.20 s | 1,960 / 1,652 | 9.7e-7 | 4.2e-7 |
+| 5,312 | 6 | 9.42 / 6.92 s | 5.11 / 5.21 s | 1,895 / 1,635 | 8.0e-7 | 1.6e-7 |
+
+There is no size limit below which the CPU takes over, because none was found.
+One assembly of the same meshes, at wavenumbers chosen to make a given number of
+panels large; median of ten, in milliseconds:
+
+| Large panels | 1,834 triangles: CPU / GPU | 5,312 triangles: CPU / GPU |
+| --- | --- | --- |
+| 2 | 63 / 57 | 282 / 266 |
+| 4 | 59 / 56 | 281 / 265 |
+| 17 | 69 / 58 | 308 / 283 |
+| 64-65 | 92 / 66 | 380 / 342 |
+| 256-257 | 150 / 97 | 538 / 435 |
+| 1,024-1,025 | 675 / 291 | 1,320 / 771 |
+
+Up to four large panels the two are equal within the spread of the runs. The
+first solve of a mesh also lists its pairs, 0.06 to 0.27 s here, and the first
+of a process loads the kernel.
 
 ## FEM static condensation
 
@@ -932,6 +1055,7 @@ Normal application use does not require these environment variables.
 | `BLAB_METAL_OVERLAP_HOST_SLOWDOWN` | `0.1` | |
 | `BLAB_METAL_RESIDUAL_LIMIT` | `1e-5` | Limit of the opt-in [verified solve](#verified-solve-opt-in); only a smaller value is accepted. |
 | `BLAB_METAL_RECIPROCAL_TILES` | `auto` | Verified solve only: `off` assembles with the stock kernels. A size from 32 to 512 sets the tile's panels, for measurement. |
+| `BLAB_METAL_LARGE_PANEL_TOUCHING` | `auto` | Verified solve only: `cpu` integrates the large panels' touching pairs on the host. |
 | `BLAB_METAL_ATOMIC_SCATTER` | `1` | Diagnostic for `pair_atomic` only: `0` skips the atomic scatter to time the pair arithmetic (the operators are then wrong). |
 | `BLAB_COUPLED_STAGE_OVERLAP` | `auto` | Coupled solves: `auto` runs the FEM condensation on its own thread while the GPU assembles the BEM operators; `off` runs them in sequence; `on` forces the overlap on `beat_cpu` too. Needs more than one Julia thread. |
 | `BLAB_COUPLED_SWEEP_PIPELINE` | `auto` | Coupled sweeps: `auto` assembles the next frequency's BEM operators ahead when the run's own section times predict a saving (see [Coupled sweep pipeline](#coupled-sweep-pipeline)); `on` forces it from the second frequency, `off` never. Needs more than one Julia thread. |

@@ -87,29 +87,31 @@ end
     try
         spans = BeatEngineCore._metal_large_panel_spans(tables, 5, 20)
         @test spans == [(5, 20, 1, length(mesh.faces))]
+        @test BeatEngineCore._metal_large_panel_spans(tables, 5, 20, 33:64) == [(5, 20, 33, 32)]
     finally
         BeatEngineCore._release_metal_large_panel_tables!(tables)
     end
     for counts in (fill(321, 20_000), [fill(6, 5_000); fill(321, 15_000)], [fill(6, 15_000); fill(321, 5_000)])
-        tables = BeatEngineCore.MetalLargePanelTables(nothing, nothing, nothing, counts, sum(counts))
-        chunk_start, chunk_count = 15_001, 3
-        spans = BeatEngineCore._metal_large_panel_spans(tables, chunk_start, chunk_count)
-        @test length(spans) > 1
-        seen = zeros(Int, length(counts), chunk_count)
-        for (trial_start, trial_count, test_start, test_count) in spans
-            trials = trial_start:(trial_start + trial_count - 1)
-            tests = test_start:(test_start + test_count - 1)
-            @test sum(counts[trials]) * sum(counts[tests]) <= BeatEngineCore._METAL_LARGE_PANEL_LAUNCH_POINT_PAIRS
-            @test first(trials) >= chunk_start && last(trials) < chunk_start + chunk_count
-            @test first(tests) >= 1 && last(tests) <= length(counts)
-            seen[tests, trials .- chunk_start .+ 1] .+= 1
-        end
-        @test all(==(1), seen)
-        for (trial_start, trial_count) in unique([(span[1], span[2]) for span in spans])
-            loads = [sum(counts[test_start:(test_start + test_count - 1)])
-                     for (start, count, test_start, test_count) in spans
-                     if start == trial_start && count == trial_count]
-            @test maximum(loads) - minimum(loads) <= 2maximum(counts)
+        tables = BeatEngineCore.MetalLargePanelTables(nothing, nothing, nothing, counts, sum(counts), true)
+        for (chunk_start, chunk_count, range) in ((15_001, 3, 1:20_000), (15_001, 512, 14_801:15_312))
+            spans = BeatEngineCore._metal_large_panel_spans(tables, chunk_start, chunk_count, range)
+            @test length(spans) > 1
+            seen = zeros(Int, length(counts), chunk_count)
+            for (trial_start, trial_count, test_start, test_count) in spans
+                trials = trial_start:(trial_start + trial_count - 1)
+                tests = test_start:(test_start + test_count - 1)
+                @test sum(counts[trials]) * sum(counts[tests]) <= BeatEngineCore._METAL_LARGE_PANEL_LAUNCH_POINT_PAIRS
+                @test first(trials) >= chunk_start && last(trials) < chunk_start + chunk_count
+                @test first(tests) >= first(range) && last(tests) <= last(range)
+                seen[tests, trials .- chunk_start .+ 1] .+= 1
+            end
+            @test all(==(1), seen[range, :]) && sum(seen) == length(range) * chunk_count
+            for (trial_start, trial_count) in unique([(span[1], span[2]) for span in spans])
+                loads = [sum(counts[test_start:(test_start + test_count - 1)])
+                         for (start, count, test_start, test_count) in spans
+                         if start == trial_start && count == trial_count]
+                @test maximum(loads) - minimum(loads) <= 2maximum(counts)
+            end
         end
     end
 end
@@ -128,7 +130,7 @@ end
     try
         # Only scheduling sees these inflated costs; both launches use the same points.
         counts = fill(10_000, length(cache.element_indices))
-        split = core.MetalLargePanelTables(tables.points4, tables.coords4, tables.offsets, counts, sum(counts))
+        split = core.MetalLargePanelTables(tables.points4, tables.coords4, tables.offsets, counts, sum(counts), true)
         chunk_start, chunk_count = 5, 20
         spans = core._metal_large_panel_spans(split, chunk_start, chunk_count)
         @test any(span -> span[3] > 1, spans)
