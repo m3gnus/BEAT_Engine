@@ -664,7 +664,7 @@ function assemble_burton_miller_neumann_system_metal(
     d_q = q_host isa MtlArray ? q_host : MtlArray(Complex{T}.(q_host))
     owns_q = !(q_host isa MtlArray)
     tables = _metal_fused_gather_tables(device_cache)
-    lhs = rhs = rhs_partial = blocks = nothing
+    lhs = rhs = rhs_partial = blocks = panel_tables = nothing
     succeeded = false
     stage_timings = Dict{String,Float64}()
     try
@@ -703,11 +703,11 @@ function assemble_burton_miller_neumann_system_metal(
                     T(transform.determinant * transform.signs[3])))
             end
             panel_tables = large_panels === nothing ? nothing : _metal_large_panel_tables(large_panels, rule, device_cache.element_indices)
-            try
-                _launch_metal_fused_pair_kernels!(lhs, rhs_partial, d_q, device_cache, k, transforms, blocks, stage_timings, panel_tables)
-                Metal.synchronize()
-            finally
-                panel_tables === nothing || _release_metal_large_panel_tables!(panel_tables)
+            _launch_metal_fused_pair_kernels!(lhs, rhs_partial, d_q, device_cache, k, transforms, blocks, stage_timings, panel_tables)
+            Metal.synchronize()
+            if panel_tables !== nothing
+                _release_metal_large_panel_tables!(panel_tables)
+                panel_tables = nothing
             end
         end
         timing !== nothing && (timing["metal_fused_regular_kernel"] = kernel_elapsed)
@@ -821,6 +821,15 @@ function assemble_burton_miller_neumann_system_metal(
             assembly_mode=:metal_fused_burton_miller,
         )
     finally
+        if panel_tables !== nothing
+            # The regular pass failed with launches possibly still running: wait before freeing what they read.
+            try
+                Metal.synchronize()
+            catch
+                # The failure that brought us here is the one to report.
+            end
+            _release_metal_large_panel_tables!(panel_tables)
+        end
         blocks === nothing || Metal.unsafe_free!(blocks)
         rhs_partial === nothing || Metal.unsafe_free!(rhs_partial)
         owns_q && Metal.unsafe_free!(d_q)
