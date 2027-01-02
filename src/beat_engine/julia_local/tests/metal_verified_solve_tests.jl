@@ -137,6 +137,30 @@ mktempdir() do directory
         end
     end
 
+    @testset "GMRES agrees with the LU and hands over to it" begin
+        driver = joinpath(directory, "driver-gmres.msh")
+        write(driver, Bundle.workload_transducer_mesh("x"))
+        network = Bundle.transducer_workload_request(driver, "x"; precision="float32")
+        merge!(network["solver_options"], Dict("bem_backend" => "metal", "metal_verified_solve" => true))
+        for request in (plate_request(directory), network), pipeline in ("0", "1")
+            run(settings...) = withenv(() -> solve(request), "BLAB_METAL_PIPELINE" => pipeline, settings...)
+            direct = run("BLAB_BEAT_DENSE_SOLVE" => "lu")
+            krylov = run("BLAB_BEAT_DENSE_SOLVE" => "gmres")
+            stalled = run("BLAB_BEAT_DENSE_SOLVE" => "gmres", "BLAB_BEAT_GMRES_MAX_ITERATIONS" => "2")
+            for (index, (a, b, c)) in enumerate(zip(krylov, direct, stalled))
+                diagnostics = a["diagnostics"]
+                @test diagnostics["dense_solve_method"] == "gmres" && diagnostics["factorization_count"] == 0
+                @test all(<(1e-5), diagnostics["metal_verified_solve"]["returned_relative_residuals"])
+                @test all(diagnostics["dense_solve_warm_start_used"]) == (index > 1)
+                @test relative(values(a), values(b)) < 1e-5
+                @test b["diagnostics"]["dense_solve_method"] == "lu"
+                @test c["diagnostics"]["dense_solve_method"] == "lu" && c["diagnostics"]["dense_solve_fell_back"]
+                @test c["diagnostics"]["dense_solve_fallback_reason"] == "iteration_limit"
+                @test values(c) == values(b)
+            end
+        end
+    end
+
     @testset "a frequency that misses the limit ends the request" begin
         # Below the rounding of the Float64 product itself, so every frequency misses.
         for pipeline in ("0", "1")
