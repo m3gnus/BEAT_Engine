@@ -515,7 +515,7 @@ forces either method. The `BLAB_BEAT_GMRES_*` settings below apply, except
 The time ceiling can stop GMRES on a busy machine, so the method can vary between
 runs. Every answer passes the same check, but the results of the two methods can
 differ by about the residual limit, and by more near a resonance. The largest
-pressure difference measured where the choice was GMRES was 6.6e-6 relative.
+pressure difference measured where the choice was GMRES was 7.0e-6 relative.
 GMRES can also accept an exactly singular system whose right-hand
 side has a solution, which the LU refuses.
 
