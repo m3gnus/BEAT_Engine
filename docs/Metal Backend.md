@@ -565,14 +565,27 @@ solve's regular pairs on the stock kernels.
 
 Measured on an M1 Max with one quarter-symmetric horn, one drive and 33
 frequencies from 200 Hz to 20 kHz, in a warm worker. Median and range of nine
-solves, in seconds, with other work running on the machine:
+solves, in seconds, with other work running on the machine. These solves kept the
+stock kernels at frequencies with large panels:
 
 | `BLAB_BEAT_LARGE_PANEL_KH` | Option off | Verified, stock kernels | Verified, tiles | Frequencies on tiles |
 | --- | --- | --- | --- | --- |
 | 4 (default) | 2.46 (2.41-2.56) | 2.46 (2.42-2.60) | 1.77 (1.71-1.91) | 27 of 33 |
 | 6 | 2.16 (2.12-2.20) | 2.18 (2.13-2.29) | 1.44 (1.39-1.56) | 30 of 33 |
 
-The gain depends on the mesh, the frequencies and the machine.
+Using the tiles at the large-panel frequencies too, on the same kind of sweep and
+machine: median and range of six solves, two in each of three interleaved runs,
+in seconds.
+
+| Triangles | `BLAB_BEAT_LARGE_PANEL_KH` | Stock kernels there | Tiles there | Frequencies with large panels |
+| --- | --- | --- | --- | --- |
+| 1,834 | 4 | 3.09 (3.06-3.19) | 3.00 (2.94-3.11) | 10 of 33 |
+| 1,834 | 6 | 2.72 (2.67-2.74) | 2.68 (2.61-2.73) | 7 of 33 |
+| 5,312 | 4 | 10.97 (10.78-11.43) | 9.68 (9.36-9.86) | 9 of 33 |
+| 5,312 | 6 | 8.67 (8.57-8.86) | 7.60 (7.45-7.93) | 6 of 33 |
+
+The gain depends on the mesh, the frequencies and the machine. On the smaller
+mesh it is within the spread of the runs.
 
 #### Touching large panels
 
