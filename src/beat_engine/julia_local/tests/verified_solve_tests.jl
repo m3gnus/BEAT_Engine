@@ -101,7 +101,7 @@ using .BeatEngineCore
 
     @testset "a pressure too large for Float32 is refined in Float64" begin
         # A resonance: along v the answer is 1 / gap times the right-hand side.
-        n, gap = 400, 1e-3
+        n, gap = 400, 3e-4
         A, v = nearly_singular(n, gap), normalize(ComplexF64[complex(cos(0.3j), sin(0.3j)) for j in 1:n])
         away = ComplexF64.(wave(n, 1))
         away -= v * (v' * away)
@@ -130,7 +130,15 @@ using .BeatEngineCore
         @test core.beat_verified_combined_residuals(report, weights) ≈ combined rtol = 1e-3
     end
 
-    @testset "an ill-conditioned system is still refused" begin
+    @testset "a strong resonance is accepted and its Float32 copy reported" begin
+        v = normalize(ComplexF64[complex(cos(0.3j), sin(0.3j)) for j in 1:400])
+        A, b = nearly_singular(400, 1e-5), reshape(ComplexF32.(v), :, 1)
+        x, report = core.beat_solve_verified_system(A, b; frequency=1)
+        @test only(independent(A, b, x)) < 1e-5
+        @test only(report.verification.float32_copy_residuals) > 1e-4
+    end
+
+    @testset "a system too ill-conditioned for the Float32 factors is refused" begin
         for gap in (1e-8, 0.0)
             A = nearly_singular(400, gap)
             failure = try core.beat_solve_verified_system(A, wave(400, 2); frequency=9); nothing catch exception; exception end
