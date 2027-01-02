@@ -139,11 +139,18 @@ using .BeatEngineCore
     end
 
     @testset "a system too ill-conditioned for the Float32 factors is refused" begin
-        for gap in (1e-8, 0.0)
-            A = nearly_singular(400, gap)
-            failure = try core.beat_solve_verified_system(A, wave(400, 2); frequency=9); nothing catch exception; exception end
-            @test failure isa core.BeatVerifiedSolveError
-            @test cond(ComplexF64.(A)) > 1e7 && any(>(1e-5), failure.relative_residuals)
+        # At this condition number the LU's rounding, which depends on the thread count, decides.
+        threads = BLAS.get_num_threads()
+        BLAS.set_num_threads(1)
+        try
+            for gap in (1e-8, 0.0)
+                A = nearly_singular(400, gap)
+                failure = try core.beat_solve_verified_system(A, wave(400, 2); frequency=9); nothing catch exception; exception end
+                @test failure isa core.BeatVerifiedSolveError
+                @test cond(ComplexF64.(A)) > 1e7 && any(>(1e-5), failure.relative_residuals)
+            end
+        finally
+            BLAS.set_num_threads(threads)
         end
     end
 
@@ -277,10 +284,9 @@ using .BeatEngineCore
         end
 
         @testset "only the LU refuses" begin
-            # Condition number far beyond the Float32 factors, so both methods miss.
-            S = nearly_singular(300, 1e-9)
+            # Below the rounding of the Float64 product, so both methods miss.
             failure = try
-                core.beat_solve_verified_system(S, wave(300, 1); frequency=77, method=:gmres)
+                core.beat_solve_verified_system(A, b; frequency=77, method=:gmres, limit=1e-17)
             catch exception
                 exception
             end
@@ -326,8 +332,8 @@ using .BeatEngineCore
             @test norm(x - direct) < 1e-5 * norm(direct) && report.method === :gmres
             # A refused system leaves no trace either.
             count = length(state.solutions)
-            @test_throws core.BeatVerifiedSolveError core.beat_solve_verified_system(nearly_singular(400, 1e-9), b;
-                frequency=1, method=:gmres, sweep_state=state)
+            @test_throws core.BeatVerifiedSolveError core.beat_solve_verified_system(A, b;
+                frequency=1, method=:gmres, sweep_state=state, limit=1e-17)
             @test length(state.solutions) == count
             # A Float64 answer enters as its Float32 copy.
             refined, _ = solve(; sweep_state=state, limit=1e-10)
@@ -345,7 +351,7 @@ using .BeatEngineCore
                 state = core.BeatDenseSweepState(Float32)
                 automatic(frequency; options...) =
                     last(core.beat_solve_verified_system(A, b; frequency, sweep_state=state, options...))
-                withenv("BLAB_BEAT_GMRES_BUDGET" => "1e-9") do
+                withenv("BLAB_BEAT_GMRES_BUDGET" => "1e-9", "BLAB_BEAT_GMRES_TIME_CEILING" => "1e9") do
                     @test automatic(1000).fallback_reason === :iteration_budget
                 end
                 withenv("BLAB_BEAT_GMRES_BUDGET" => "1e9", "BLAB_BEAT_GMRES_TIME_CEILING" => "1e9") do

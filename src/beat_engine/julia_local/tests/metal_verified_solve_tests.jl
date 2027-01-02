@@ -146,7 +146,7 @@ mktempdir() do directory
             run(settings...) = withenv(() -> solve(request), "BLAB_METAL_PIPELINE" => pipeline, settings...)
             direct = run("BLAB_BEAT_DENSE_SOLVE" => "lu")
             krylov = run("BLAB_BEAT_DENSE_SOLVE" => "gmres")
-            stalled = run("BLAB_BEAT_DENSE_SOLVE" => "gmres", "BLAB_BEAT_GMRES_MAX_ITERATIONS" => "2")
+            stalled = run("BLAB_BEAT_DENSE_SOLVE" => "gmres", "BLAB_BEAT_GMRES_MAX_ITERATIONS" => "1")
             for (index, (a, b, c)) in enumerate(zip(krylov, direct, stalled))
                 diagnostics = a["diagnostics"]
                 @test diagnostics["dense_solve_method"] == "gmres" && diagnostics["factorization_count"] == 0
@@ -154,10 +154,13 @@ mktempdir() do directory
                 @test all(diagnostics["dense_solve_warm_start_used"]) == (index > 1)
                 @test relative(values(a), values(b)) < 1e-5
                 @test b["diagnostics"]["dense_solve_method"] == "lu"
-                @test c["diagnostics"]["dense_solve_method"] == "lu" && c["diagnostics"]["dense_solve_fell_back"]
-                @test c["diagnostics"]["dense_solve_fallback_reason"] == "iteration_limit"
-                @test values(c) == values(b)
+                @test relative(values(c), values(b)) < 1e-5
             end
+            # These systems are small: later frequencies may need no more than their starting guess.
+            first_stalled = first(stalled)["diagnostics"]
+            @test first_stalled["dense_solve_method"] == "lu" && first_stalled["dense_solve_fell_back"]
+            @test first_stalled["dense_solve_fallback_reason"] == "iteration_limit"
+            @test values(first(stalled)) == values(first(direct))
         end
     end
 

@@ -491,10 +491,27 @@ an exterior request with `precision: "float32"` and `burton_miller_assembly:
 "direct_system"`; anything else is refused. A worker that supports it lists
 `metal_verified_solve` under `exterior_bem_options.metal`.
 
-Each frequency is solved with one Float32 LU, never GMRES. A separate Float64
-product of the stored system then gives each drive's relative residual,
-`||b - A p|| / ||b||`, which must be below 1e-5. A drive that misses gets at
-most two corrections from the same factors, then an adjustment of its last
+Each frequency is solved with one Float32 LU or, where that is cheaper, with
+GMRES. A separate Float64 product of the stored system then gives each drive's
+relative residual, `||b - A p|| / ||b||`, which must be below 1e-5.
+
+GMRES is the one of the ordinary solve, with its preconditioner, starting
+guesses, iteration budget and time ceiling. The ordinary solve stops on a
+residual computed in Float32, which can differ from the Float64 one by more than
+the limit. Here GMRES therefore runs one cycle, and a drive that
+misses the limit is corrected at most twice by solving for its Float64 residual.
+If GMRES stops early, or a drive or a network's combined pressure still misses,
+the LU solves the same system from the start. So GMRES never causes a refusal.
+The matrix is not changed, and the fallback needs no copy beyond the one the LU
+always makes. Only answers that passed are used as starting guesses, and a
+fallback sends nearby frequencies straight to the LU.
+
+The choice counts the correction and the checks. It starts GMRES at about 5,200
+degrees of freedom with one drive, later than the ordinary solve, and needs more
+with several drives. `BLAB_BEAT_DENSE_SOLVE` forces either method, and the
+`BLAB_BEAT_GMRES_*` settings below apply.
+
+With the LU, a drive that misses gets at most two corrections from the same factors, then an adjustment of its last
 Float32 digits if it is within 1.3 times the limit. If it still misses, it is
 refined with the pressure held in Float64. If that also misses, the request
 fails with the frequency, the residuals and what to do. No frequency is left
@@ -537,9 +554,15 @@ integral did not converge. At every frequency it counts the pairs added to the
 system and fails if that is not the number selected. The count does not check
 their values.
 
-The `metal_verified_solve` diagnostic reports the limit, the residuals before
-and after correction, the combined residuals with transducers, and the number of
-corrections and rounding stages.
+The `metal_verified_solve` diagnostic reports the limit, the residuals after the
+first solve (`lu_relative_residuals` or `gmres_relative_residuals`) and after
+correction, the combined residuals with transducers, and the number of
+corrections and rounding stages. `dense_solve_method`, `dense_solve_iterations`
+and `dense_solve_fallback_reason` say which method gave the answer, its
+iterations per drive with corrections, and why the LU took over. After a
+fallback `gmres_relative_residuals` and `gmres_corrections` describe the GMRES
+attempt. The reason is `residual_check` or `combined_residual` if its answer
+missed a limit.
 `BLAB_METAL_RESIDUAL_LIMIT` may set a smaller limit, never a larger one.
 
 #### Reciprocal tiles
