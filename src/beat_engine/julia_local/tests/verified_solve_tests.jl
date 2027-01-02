@@ -257,7 +257,8 @@ using .BeatEngineCore
         @testset "a wrong answer falls back" begin
             converged(iterations) = core.BeatGmresResult{Float32}(true, iterations, 0f0, :converged)
             wrong(x, matrix, rhs; options...) = (fill!(x, 1); converged(3))
-            broken(x, matrix, rhs; options...) = (fill!(x, NaN32); converged(3))
+            broken(x, matrix, rhs; options...) =
+                (fill!(x, NaN32); core.BeatGmresResult{Float32}(false, 3, NaN32, :cycle_limit))
             for gmres! in (wrong, broken)
                 x, report = @test_logs (:warn, r"falling back") solve(; gmres!)
                 @test x == direct
@@ -266,6 +267,10 @@ using .BeatEngineCore
                 diagnostics = core.beat_verified_solve_diagnostics(report)
                 @test haskey(diagnostics, "lu_relative_residuals") && haskey(diagnostics, "gmres_corrections")
                 @test length(diagnostics["gmres_relative_residuals"]) == 3
+                merge!(diagnostics, core.beat_dense_solve_diagnostics(report))
+                for key in ("gmres_relative_residuals", "dense_solve_relative_residuals")
+                    @test all(value -> value === nothing || isfinite(value), diagnostics[key])
+                end
                 @test occursin("Float64 residual limit", core.describe_dense_solve(report))
             end
         end

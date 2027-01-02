@@ -491,7 +491,7 @@ function beat_verified_solve_diagnostics(report; combined_residuals=nothing)
     end
     if report.fell_back
         # What GMRES had reached when the LU took over. Empty if it stopped before the check.
-        diagnostics["gmres_relative_residuals"] = [isfinite(value) ? value : nothing for value in checked.gmres_residuals]
+        diagnostics["gmres_relative_residuals"] = _beat_json_residuals(checked.gmres_residuals)
         diagnostics["gmres_corrections"] = checked.gmres_corrections
     end
     combined_residuals === nothing || (diagnostics["combined_relative_residuals"] = combined_residuals)

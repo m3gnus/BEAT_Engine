@@ -1189,6 +1189,9 @@ function describe_dense_solve(report)
     return description
 end
 
+# JSON has no NaN or infinity, and a GMRES that broke down must not stop the LU's result.
+_beat_json_residuals(values) = [isfinite(value) ? value : nothing for value in values]
+
 # Both public drivers expose the same per-frequency facts. Residuals and
 # iterations describe attempted GMRES drives even when LU supplied the answer.
 function beat_dense_solve_diagnostics(report)
@@ -1200,7 +1203,7 @@ function beat_dense_solve_diagnostics(report)
         "dense_solve_fallback_reason" => report.fallback_reason,
         "dense_solve_iterations" => report.iterations,
         "dense_solve_iteration_budget" => report.iteration_budget,
-        "dense_solve_relative_residuals" => report.relative_residuals,
+        "dense_solve_relative_residuals" => _beat_json_residuals(report.relative_residuals),
         "dense_solve_termination_reasons" => report.termination_reasons,
         "dense_solve_warm_start_used" => report.warm_start_used,
         "dense_solve_tolerance" => report.tolerance,
@@ -1217,13 +1220,12 @@ function beat_dense_refinement_diagnostics(report)
     diagnostics = Dict{String,Any}()
     if report !== nothing && hasproperty(report, :refinement)
         refinement = report.refinement
-        json_residuals(values) = [isfinite(value) ? value : nothing for value in values]
         diagnostics["dense_solve_refinement_steps"] = refinement.steps
         diagnostics["dense_solve_refinement_status"] = String(refinement.status)
         diagnostics["dense_solve_refinement_working_status"] = String(refinement.working_status)
         diagnostics["dense_solve_refinement_tolerance"] = refinement.rtol
-        diagnostics["dense_solve_refinement_working_residuals"] = json_residuals(refinement.working_relative_residuals)
-        diagnostics["dense_solve_refinement_returned_residuals"] = json_residuals(refinement.returned_relative_residuals)
+        diagnostics["dense_solve_refinement_working_residuals"] = _beat_json_residuals(refinement.working_relative_residuals)
+        diagnostics["dense_solve_refinement_returned_residuals"] = _beat_json_residuals(refinement.returned_relative_residuals)
         diagnostics["dense_solve_refinement_operator"] = "rounded_float32"
     end
     return diagnostics
