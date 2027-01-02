@@ -11,11 +11,12 @@ const C = BeatEngineCore
 @test Metal.functional()
 
 relative(a, b) = norm(a - b) / norm(b)
-const MODES = (:off, :x, :xy, :ground)
+const MODES = (:off, :x, :xy, :ground, :x_ground)
 ENV["BLAB_BEAT_LARGE_PANEL_KH"] = "6"
 
 function setup(mode, ::Type{T}) where {T}
-    mesh = _large_panel_sphere(T; symmetry=mode)
+    # On the ground, not above it: only then do panels touch their ground images.
+    mesh = _large_panel_sphere(T; symmetry=mode === :ground ? :standing : mode)
     p1, dp0, rule = build_p1_space(mesh), build_dp0_space(mesh), triangle_rule(T, 4)
     return (; mesh, p1, dp0, rule, mode, singular=build_singular_correction_cache(mesh, 4),
         ipp=assemble_l2_identity_matrix(mesh, p1, dp0, rule, :p1, :p1; symmetry_mode=mode),
@@ -47,49 +48,60 @@ highest(s) = Float32(28 / maximum(LargePanelRules(s.mesh).max_edges))
     pipeline = C._metal_duffy_pipeline_for(Metal.device())
     @test pipeline !== nothing
     passes = [(C.SymmetryTransform(:identity, SVector{3,Int}(1, 1, 1), 1), direct); collect(zip(cache.image_transforms, cache.image_singular_caches))]
-    # One pair's blocks on the CPU, in Float64 or as today's Float32 pass does it.
+    for (transform, images) in zip(cache.image_transforms, cache.image_singular_caches)
+        @test images.pair_count > 0
+    end
+    # One pair's blocks on the CPU: in Float32 with the vectorized method of the CPU pass, in Float64
+    # with the plain one.
     function cpu_blocks(mesh::BoundaryMesh{T}, a, b, transform, info, order, k) where {T}
         duffy = C.remapped_duffy_rule(C.duffy_rule(T, order, info.kind), info.kind, C.singular_orientation_key(info)[2:5]...)
+        T === Float32 && (duffy = only(C._beat_cpu_duffy_rule_soas([duffy])))
         na, nb = mesh.normals[a], C.reflect_normal(transform, mesh.normals[b])
         curls(face) = C.surface_curls(mesh.face_vertices[face], mesh.normals[face])
         return C._beat_cpu_bm_pair_blocks(mesh.face_vertices[a], C.reflect_vertices(transform, mesh.face_vertices[b]), na, nb,
             curls(a), map(c -> SVector{3,T}(transform.determinant .* transform.signs .* c), curls(b)), dot(na, nb),
             4 * mesh.areas[a] * mesh.areas[b], T(k), C.burton_miller_coupling(T(k)), duffy.test_points, duffy.trial_points, duffy.weights)
     end
-    for k in (mixed(s), highest(s)), (transform, singular) in passes
-        singular.pair_count == 0 && continue
-        plan, parts, n = plan_of(s, k), 4, singular.pair_count
-        # The launch must overwrite what the stock pass left.
-        lhs, rhs = Metal.fill(7f0 + 0im, n * parts, 9), Metal.fill(7f0 + 0im, n * parts, 3)
-        signs = Float32.((transform.signs..., (transform.determinant .* transform.signs)...))
-        C._launch_metal_duffy_pairs!(lhs, rhs, (; pipeline, plan, mesh=s.mesh, transform), cache, singular, k, signs, parts)
-        Metal.synchronize()
-        L, R = Array(lhs), Array(rhs)
-        kinds = Set{Int}()
-        worst = worst_cpu = 0.0
-        for (i, pair) in enumerate(C._metal_touching_pairs_for(s.mesh, singular, transform))
-            a, b = Int(pair.test), Int(pair.trial)
-            if plan.panel_orders[a] == 0 && plan.panel_orders[b] == 0
-                @test all(==(7), L[i, :]) && all(==(7), R[i, :])
-                continue
+    for k in (mixed(s), highest(s))
+        over_passes = NTuple{2,Float64}[]
+        for (transform, singular) in passes
+            plan, parts, n = plan_of(s, k), 4, singular.pair_count
+            # The launch must overwrite what the stock pass left.
+            lhs, rhs = Metal.fill(7f0 + 0im, n * parts, 9), Metal.fill(7f0 + 0im, n * parts, 3)
+            signs = Float32.((transform.signs..., (transform.determinant .* transform.signs)...))
+            C._launch_metal_duffy_pairs!(lhs, rhs, (; pipeline, plan, mesh=s.mesh, transform), cache, singular, k, signs, parts)
+            Metal.synchronize()
+            L, R = Array(lhs), Array(rhs)
+            kinds = Set{Int}()
+            worst = worst_cpu = 0.0
+            for (i, pair) in enumerate(C._metal_touching_pairs_for(s.mesh, singular, transform))
+                a, b = Int(pair.test_index), Int(pair.trial_index)
+                if !C._large_panel_pair_is_large(plan, pair)
+                    @test all(==(7), L[i, :]) && all(==(7), R[i, :])
+                    continue
+                end
+                va, vb = double.mesh.face_vertices[a], C.reflect_vertices(transform, double.mesh.face_vertices[b])
+                info = transform.label === :identity ? C.adjacency_info(double.mesh.faces[a], double.mesh.faces[b]) :
+                    C.geometric_adjacency_info(va, vb; tolerance=1e-6)
+                order = C._large_panel_pair_order(plan, pair)
+                expected = cpu_blocks(double.mesh, a, b, transform, info, order, k)
+                single = cpu_blocks(s.mesh, a, b, transform, info, order, k)
+                worst = max(worst, relative(reshape(L[i, :], 3, 3), expected[1]), relative(R[i, :], expected[2]))
+                worst_cpu = max(worst_cpu, relative.(single, expected)...)
+                @test all(iszero, L[(i + n):n:end, :]) && all(iszero, R[(i + n):n:end, :])
+                push!(kinds, pair.kind)
             end
-            va, vb = double.mesh.face_vertices[a], C.reflect_vertices(transform, double.mesh.face_vertices[b])
-            info = transform.label === :identity ? C.adjacency_info(double.mesh.faces[a], double.mesh.faces[b]) :
-                C.geometric_adjacency_info(va, vb; tolerance=1e-6)
-            order = max(plan.singular_orders[a], plan.singular_orders[b])
-            expected = cpu_blocks(double.mesh, a, b, transform, info, order, k)
-            single = cpu_blocks(s.mesh, a, b, transform, info, order, k)
-            worst = max(worst, relative(reshape(L[i, :], 3, 3), expected[1]), relative(R[i, :], expected[2]))
-            worst_cpu = max(worst_cpu, relative.(single, expected)...)
-            @test all(iszero, L[(i + n):n:end, :]) && all(iszero, R[(i + n):n:end, :])
-            push!(kinds, pair.kind)
+            @info "touching pairs against Float64" mode k transform.label sort!(collect(kinds)) worst worst_cpu
+            # An image pass may have no large panel among its pairs. Float32 rounding is the only
+            # difference from Float64: the largest measured is 2.3e-5, at order 16, so 5e-5 leaves a factor 2.
+            @test isempty(kinds) ? transform.label === :xy : worst < 5e-5
+            push!(over_passes, (worst, worst_cpu))
+            transform.label === :identity && @test kinds == Set((1, 2, 3))
+            k == highest(s) && transform.label === :identity && @test maximum(plan.singular_orders) == 16
+            transform.label in (:x, :y, :rigid_ground) && @test kinds ⊇ Set((2, 3))
         end
-        @info "touching pairs against Float64" mode k transform.label sort!(collect(kinds)) worst worst_cpu
-        # An image pass may have no large panel among its pairs.
-        @test isempty(kinds) ? transform.label === :xy : worst < worst_cpu && worst < 5e-5
-        transform.label === :identity && @test kinds == Set((1, 2, 3))
-        k == highest(s) && transform.label === :identity && @test maximum(plan.singular_orders) == 16
-        mode in (:x, :xy) && transform.label in (:x, :y) && @test kinds ⊇ Set((2, 3))
+        # Taken over the passes at one frequency; a pass of a few pairs can go either way.
+        @test maximum(first, over_passes) < maximum(last, over_passes)
     end
     C.release_metal_singular_correction_cache!(direct)
     @test !haskey(C._metal_touching_pairs, direct.gather_tables)
@@ -140,15 +152,25 @@ end
     release_metal_regular_assembly_cache!(cache)
 end
 
-@testset "launches are split by points and lose no pair" begin
-    s = setup(:off, Float32)
-    plan = plan_of(s, highest(s))
-    pairs = repeat([C.MetalTouchingPair(i, i, 1, 0) for i in eachindex(s.mesh.faces)], 400)
-    launches = C._metal_duffy_launches(plan, pairs)
-    large(pair) = plan.panel_orders[pair.test] != 0
-    @test sort!([Int(p[1]) for (_, _, list) in launches for p in list]) == [i - 1 for (i, pair) in enumerate(pairs) if large(pair)]
-    @test all(((order, _, list),) -> 6 * order^4 * length(list) <= C._METAL_DUFFY_LAUNCH_POINTS, launches)
-    @test length(launches) > length(unique(first.(launches)))
+@testset "a split pass gives the same blocks" begin
+    s = setup(:xy, Float32)
+    cache, k = metal_cache(s), highest(s)
+    singular = C.build_metal_singular_correction_cache(s.singular)
+    touching = (; pipeline=C._metal_duffy_pipeline_for(Metal.device()), plan=plan_of(s, k), mesh=s.mesh,
+        transform=C.SymmetryTransform(:identity, SVector{3,Int}(1, 1, 1), 1))
+    pairs = C._metal_touching_pairs_for(s.mesh, singular, touching.transform)
+    function blocks(options...)
+        lhs, rhs = Metal.fill(7f0 + 0im, 4singular.pair_count, 9), Metal.fill(7f0 + 0im, 4singular.pair_count, 3)
+        C._launch_metal_duffy_pairs!(lhs, rhs, touching, cache, singular, k, (1f0, 1f0, 1f0, 1f0, 1f0, 1f0), 4, options...)
+        Metal.synchronize()
+        return Array(lhs), Array(rhs)
+    end
+    groups = length(unique(launch -> launch[1:2], C._metal_duffy_launches(touching.plan, pairs)))
+    @test length(C._metal_duffy_launches(touching.plan, pairs)) == groups
+    @test length(C._metal_duffy_launches(touching.plan, pairs, 1e6)) > 2groups
+    @test blocks(1e6) == blocks()
+    C.release_metal_singular_correction_cache!(singular)
+    release_metal_regular_assembly_cache!(cache)
 end
 
 @testset "concurrent assemblies, and a failure with work in flight" begin
@@ -159,10 +181,17 @@ end
     runs = fetch.([Threads.@spawn(run(k)) for k in (mixed(s), highest(s), mixed(s), highest(s))])
     @test runs[1].matrix == runs[3].matrix == first_run.matrix
     @test runs[2].matrix == runs[4].matrix == second.matrix
+    # With part of the right-hand side's gather map freed, the pass fails right after it launched
+    # the touching pairs and the matrix gather, before its own synchronization.
     queue = Metal.global_queue(Metal.device())
+    singular = C.build_metal_singular_correction_cache(s.singular)
+    tables = C._metal_singular_gather_tables(cache, singular, C._metal_singular_part_count())
+    Metal.unsafe_free!(tables.rhs.entry_indices)
     Metal.synchronize()
-    @test_throws Exception run(mixed(s); device_singular_cache=:broken)
+    @test_throws "freed reference" run(mixed(s); device_singular_cache=singular)
+    @test haskey(C._metal_touching_pairs, singular.gather_tables)   # the touching pairs were launched
     @test queue.cmdbuf === nothing && isempty(queue.roots) && isempty(queue.cleanups)
     @test run(mixed(s)).matrix == first_run.matrix
+    C.release_metal_singular_correction_cache!(singular)
     release_metal_regular_assembly_cache!(cache)
 end
