@@ -611,8 +611,10 @@ same largest error at any frequency to two digits:
 The CPU solves at limit 4 used far pairs, which have an error of their own.
 
 Evaluating the correction once for both directions instead of once per direction,
-in another three interleaved runs of the same kind. Nothing changes at a frequency
-without large panels.
+in another three interleaved runs of the same kind. Sweep times are warm medians
+in seconds, with the range. Pressure and loads are the largest relative difference
+between the two variants at any frequency. Nothing changes at a frequency without
+large panels.
 
 | Triangles | Limit | Once per direction | Once for both | Assembly | Peak MiB | Pressure | Loads |
 | --- | --- | --- | --- | --- | --- | --- | --- |

@@ -121,10 +121,14 @@ panel_transforms(cache) = Any[(cache.vertex_offsets, cache.incident_elements, In
     [(c.pair_offsets, c.trial_indices, Int32(1), Float32.(x.signs)..., Float32.(x.determinant .* x.signs)...)
      for (x, c) in zip(cache.image_transforms, cache.image_singular_caches)]]
 
-"""One tile pair's corrections alone: (re and im forward, re and im reverse) x panel of A x panel of B x slot."""
+"""One tile pair's corrections alone: (re and im forward, re and im reverse) x panel of A x panel of B x slot.
+
+Without `driven` the right-hand-side slots 10 to 12 start at 7, so that any write to them shows.
+"""
 function tile_correction(cache, gather, panel_tables, k, transforms, i, j; driven=true, queued=Ref(0.0))
     tile, kernels = gather.chunk_size, Core_._metal_tile_kernels_for(Metal.device())
-    blocks = Metal.MtlArray(fill(Core_._metal_float4(0f0, 0f0, 0f0, 0f0), 12 * tile^2))
+    start(value) = Core_._metal_float4(value, value, value, value)
+    blocks = Metal.MtlArray([fill(start(0f0), 9 * tile^2); fill(start(driven ? 0f0 : 7f0), 3 * tile^2)])
     Core_._launch_metal_large_panel_tile!(Metal.global_queue(Metal.device()), driven ? kernels.driven_panels : kernels.quiet_panels,
         blocks, Core_._metal_packed_pair_tables_for(cache), cache, gather, panel_tables, k, transforms, i, j, queued)
     Metal.synchronize()
@@ -170,7 +174,7 @@ end
             @test maximum(abs, mask .* (reverse .- want) ./ scale) < 1e-5
             @test all(iszero, .!mask .* forward) && all(iszero, .!mask .* reverse)
             # Without a source the right-hand-side slots are left alone.
-            @test all(iszero, quiet[:, :, :, 10:12])
+            @test all(==(7f0), quiet[:, :, :, 10:12])
             @test maximum(abs, quiet[:, :, :, 1:9] .- driven[:, :, :, 1:9]) < 1e-5 * scale[1]
         end
         Core_._release_metal_large_panel_tables!(tables)
