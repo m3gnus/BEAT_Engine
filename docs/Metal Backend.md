@@ -506,10 +506,16 @@ The matrix is not changed, and the fallback needs no copy beyond the one the LU
 always makes. Only answers that passed are used as starting guesses, and a
 fallback sends nearby frequencies straight to the LU.
 
-The choice counts the correction and the checks. It starts GMRES at about 5,200
-degrees of freedom with one drive, later than the ordinary solve, and needs more
-with several drives. `BLAB_BEAT_DENSE_SOLVE` forces either method, and the
-`BLAB_BEAT_GMRES_*` settings below apply.
+The choice counts the correction and the checks. With the default constants it
+starts GMRES at about 4,940 degrees of freedom with one drive, 8,100 with two
+and 11,000 with three, later than the ordinary solve. `BLAB_BEAT_DENSE_SOLVE`
+forces either method. The `BLAB_BEAT_GMRES_*` settings below apply, except
+`BLAB_BEAT_GMRES_RESTART`: the one cycle is never restarted.
+
+The time ceiling can stop GMRES on a busy machine, so the method, and with it
+the last bits of a result, can vary between runs, while every answer passes the
+same check. GMRES can also accept an exactly singular system whose right-hand
+side has a solution, which the LU refuses.
 
 With the LU, a drive that misses gets at most two corrections from the same factors, then an adjustment of its last
 Float32 digits if it is within 1.3 times the limit. If it still misses, it is
@@ -1115,7 +1121,7 @@ matrix in place rather than copying it. Its environment overrides:
 | `BLAB_BEAT_DENSE_SOLVE` | `auto` | Force `lu` or `gmres` instead of the cost model. |
 | `BLAB_BEAT_GMRES_TOL` | `1e-5` | Tolerance on the true relative residual. |
 | `BLAB_BEAT_GMRES_MAX_ITERATIONS` | `min(N, 1000)` | Iteration cap; reaching it reports non-convergence and falls back to the LU. |
-| `BLAB_BEAT_GMRES_RESTART` | `0` | Restart length; `0` is unrestarted. |
+| `BLAB_BEAT_GMRES_RESTART` | `0` | Restart length; `0` is unrestarted. The verified solve ignores it. |
 | `BLAB_BEAT_GMRES_KRYLOV_PRECISION` | `f64` | `f32` reproduces the orthogonality-loss failure on demand. Not for production use. |
 | `BLAB_BEAT_GMRES_REORTHOGONALIZE` | `dgks` | `always` or `never`; `never` is the failing variant, kept so the remedies can be compared. |
 | `BLAB_BEAT_GMRES_BUDGET` | `1` | Matvecs a model-chosen GMRES may spend, in modelled LUs, before it falls back to the LU. |

@@ -332,8 +332,8 @@ end
     _verified_gmres(matrix, rhs, plan, sweep_state, limit, combination, gmres!)
 
 Solve with the stock GMRES and correct each drive that misses `limit` by solving for its Float64
-defect. One cycle per solve: a further cycle would work from a Float32 residual, which cannot
-show what is left. Nothing here accepts an answer that missed; `fallback_reason` is then set.
+defect. One unrestarted cycle per solve, whatever `BLAB_BEAT_GMRES_RESTART` says: a further cycle
+would work from a Float32 residual, which cannot show what is left. Nothing here accepts an answer that missed; `fallback_reason` is then set.
 """
 function _verified_gmres(matrix, rhs, plan, sweep_state, limit, combination, gmres!)
     n, drives = size(rhs)
@@ -342,7 +342,7 @@ function _verified_gmres(matrix, rhs, plan, sweep_state, limit, combination, gmr
     projected = beat_sweep_guess!(solution, matrix, rhs, sweep_state)
     preconditioner = beat_diagonal_preconditioner(matrix)
     first = _beat_gmres_columns!(solution, matrix, rhs, allowance; preconditioner,
-        tolerance=_beat_gmres_tolerance(Float32), max_cycles=1, gmres!)
+        tolerance=_beat_gmres_tolerance(Float32), max_cycles=1, restart=0, gmres!)
     attempt = (; first.iterations, first.residuals, first.termination_reasons, budget=allowance.budget,
         warm_start_used=_beat_warm_starts(projected, first.iterations))
     stopped(reason; initial=Float64[], corrections=0) =
@@ -358,7 +358,8 @@ function _verified_gmres(matrix, rhs, plan, sweep_state, limit, combination, gmr
         update = zeros(ComplexF32, size(scaled))
         # Aim at half the limit for the worst drive.
         tolerance = clamp(limit / (2 * maximum(view(residuals, missed))), eps(Float32), BEAT_VERIFIED_GMRES_LOOSEST)
-        step = _beat_gmres_columns!(update, matrix, scaled, allowance; preconditioner, tolerance, max_cycles=1, gmres!)
+        step = _beat_gmres_columns!(update, matrix, scaled, allowance;
+            preconditioner, tolerance, max_cycles=1, restart=0, gmres!)
         attempt.iterations[missed[1:length(step.iterations)]] .+= step.iterations
         step.fallback_reason === nothing || return stopped(step.fallback_reason; initial, corrections)
         trial = copy(solution)
@@ -372,7 +373,13 @@ function _verified_gmres(matrix, rhs, plan, sweep_state, limit, combination, gmr
     end
     all(residual -> residual < limit, residuals) || return stopped(:residual_check; initial, corrections)
     if combination !== nothing
-        weights = combination(solution)
+        # What the caller cannot combine is no answer yet: the LU's may do.
+        weights = try
+            combination(solution)
+        catch exception
+            exception isa InterruptException && rethrow()
+            return stopped(:combined_residual; initial, corrections)
+        end
         combined = all(isfinite, weights) && all(residual -> residual < BEAT_VERIFIED_COMBINED_LIMIT,
             _verified_relative(defect * weights, ComplexF64.(rhs) * weights))
         combined || return stopped(:combined_residual; initial, corrections)
@@ -394,7 +401,7 @@ empty, to their Float32 copy.
 `matrix` and `rhs` are not changed, so the fallback needs no copy beyond the one the LU always makes.
 `sweep_state` is as for `beat_solve_dense_system`; only answers that passed enter it.
 `combination` maps a solution to the weights of its combined drives. A GMRES answer must also keep
-the combined residual below its limit. The caller checks the returned answer's combination itself.
+the combined residual below its limit, and one for which `combination` throws goes to the LU. The caller checks the returned answer's combination itself.
 The report has the fields of `beat_solve_dense_system`'s report, and `verification`.
 `gmres!` can be replaced in tests.
 """

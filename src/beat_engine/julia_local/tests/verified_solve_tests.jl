@@ -152,6 +152,16 @@ using .BeatEngineCore
         finally
             BLAS.set_num_threads(threads)
         end
+        # With any thread count: refused, or solved to the limit.
+        for gap in (1e-8, 0.0)
+            A, b = nearly_singular(400, gap), wave(400, 2)
+            try
+                x, _ = core.beat_solve_verified_system(A, b; frequency=9, method=:lu)
+                @test all(<(1e-5), independent(A, b, x))
+            catch exception
+                @test exception isa core.BeatVerifiedSolveError
+            end
+        end
     end
 
     @testset "a worse or invalid correction is dropped per drive" begin
@@ -282,6 +292,13 @@ using .BeatEngineCore
                 @test report.iterations == [2]
                 @test isempty(core.beat_verified_solve_diagnostics(report)["gmres_relative_residuals"])
             end
+            # A restart length is not a limit on the one cycle of the checked solve.
+            plain, unrestarted = solve()
+            withenv("BLAB_BEAT_GMRES_RESTART" => "1") do
+                x, report = solve()
+                @test report.method === :gmres && x == plain
+                @test report.iterations == unrestarted.iterations && maximum(report.iterations) > 1
+            end
             # A stall in the correction, here at a limit that Float32 cannot reach.
             x, report = @test_logs (:warn, r"falling back") solve(; limit=1e-10)
             @test report.fell_back && report.verification.float64_steps >= 1
@@ -317,6 +334,11 @@ using .BeatEngineCore
             # Weights that are not finite are the caller's to report, after the LU.
             _, bad = @test_logs (:warn, r"falling back") solve(; combination=_ -> fill(NaN + 0im, 3, 1))
             @test bad.fallback_reason === :combined_residual
+            # A network that cannot be solved for the GMRES answer is tried again with the LU's.
+            singular(_) = throw(SingularException(1))
+            x, thrown = @test_logs (:warn, r"falling back") solve(; combination=singular)
+            @test x == direct && thrown.method === :lu && thrown.fallback_reason === :combined_residual
+            @test_throws InterruptException solve(; combination=_ -> throw(InterruptException()))
         end
 
         @testset "warm starts" begin
@@ -348,6 +370,10 @@ using .BeatEngineCore
         @testset "choice of method" begin
             plan(n, drives=1; method=:auto) = core.beat_verified_solve_plan(n, drives; method).method
             @test plan(4573) === :lu && plan(4573, 2) === :lu
+            # The crossover: 4,936, 8,098 and 11,040 dofs with the shipped constants.
+            for (drives, n) in ((1, 4936), (2, 8098), (3, 11040))
+                @test plan(n - 25, drives) === :lu && plan(n + 25, drives) === :gmres
+            end
             @test plan(5724) === :gmres && plan(9040) === :gmres
             @test plan(5724, 4) === :lu
             @test plan(9040; method=:lu) === :lu && plan(100; method=:gmres) === :gmres

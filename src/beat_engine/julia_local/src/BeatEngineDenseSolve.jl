@@ -984,7 +984,7 @@ end
 # `max_cycles` is not a failure: that caller checks the residual itself.
 function _beat_gmres_columns!(solution, matrix, rhs::AbstractMatrix{Complex{T}}, allowance;
                               preconditioner, tolerance, max_cycles::Integer=typemax(Int),
-                              gmres!::G=beat_gmres!) where {T<:AbstractFloat,G}
+                              restart::Integer=_beat_gmres_restart(), gmres!::G=beat_gmres!) where {T<:AbstractFloat,G}
     iterations, residuals, termination_reasons = Int[], T[], Symbol[]
     fallback_reason = nothing
     limited = allowance.budget !== nothing
@@ -1003,6 +1003,7 @@ function _beat_gmres_columns!(solution, matrix, rhs::AbstractMatrix{Complex{T}},
                         tolerance=tolerance,
                         max_iterations=min(allowance.ceiling, allowance.remaining),
                         max_cycles=max_cycles,
+                        restart=restart,
                         deadline_ns=allowance.deadline_ns)
         push!(iterations, result.iterations)
         push!(residuals, result.relative_residual)
