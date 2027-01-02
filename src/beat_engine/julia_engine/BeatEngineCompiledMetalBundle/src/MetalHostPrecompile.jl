@@ -73,14 +73,16 @@ function metal_host_signatures()
     add(solve_exterior_direct_metal_system, (system,); sweep_state=Nothing, frequency=Float32, verified=Bool)
     add(core.solve_metal_burton_miller_system_verified, (system,); frequency=Float32)
     tile_scratch = private(NTuple{4,VecElement{Float32}}, 1)
-    add(core._metal_reciprocal_tile_size, (regular, Int, Nothing, Nothing))
+    add(core._metal_reciprocal_tile_size, (regular, Int, Nothing))
     add(core._metal_reciprocal_tables_for, (regular, Int))
     add(core._metal_tile_kernels_for, (Metal.MTL.MTLDevice,))
     add(core._take_metal_reciprocal_scratch!, (core.MetalReciprocalTables,))
     add(core._return_metal_reciprocal_scratch!, (core.MetalReciprocalTables, tile_scratch))
-    add(core._launch_metal_reciprocal_tiles!,
-        (shared(ComplexF32, 2), private(ComplexF32, 3), private(ComplexF32, 2), Matrix{ComplexF32},
-         regular, Float32, Vector{Any}, core.MetalReciprocalTables, tile_scratch))
+    for panels in (Nothing, core.MetalLargePanelTables)
+        add(core._launch_metal_reciprocal_tiles!,
+            (shared(ComplexF32, 2), private(ComplexF32, 3), private(ComplexF32, 2), Matrix{ComplexF32},
+             regular, Float32, Vector{Any}, core.MetalReciprocalTables, tile_scratch, panels))
+    end
     add(core._metal_duffy_plan_pipeline, (core.LargePanelPlan{Float32}, Nothing, Type{Float32}))
     add(core._metal_duffy_pipeline_for, (Metal.MTL.MTLDevice,))
     add(core._metal_touching_pairs_for, (mesh, singular, core.SymmetryTransform))

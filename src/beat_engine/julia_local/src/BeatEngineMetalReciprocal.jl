@@ -34,12 +34,12 @@ end
 
 """The tile size for this assembly, or 0 when the stock kernels must run.
 
-The tiles integrate with the 6-point rule over the whole mesh. They have no near
-correction and no finer large-panel rule; a frequency that needs either is assembled by
-the stock kernels.
+The tiles integrate with the 6-point rule over the whole mesh, and a large panel's finer rule is
+added to that as in the stock kernels. They have no near correction; a frequency that needs it is
+assembled by the stock kernels.
 """
-function _metal_reciprocal_tile_size(cache::MetalRegularAssemblyCache{T}, drive_count::Int, near_static, large_panels) where {T}
-    T === Float32 && cache.rule_count == 6 && near_static === nothing && large_panels === nothing || return 0
+function _metal_reciprocal_tile_size(cache::MetalRegularAssemblyCache{T}, drive_count::Int, near_static) where {T}
+    T === Float32 && cache.rule_count == 6 && near_static === nothing || return 0
     length(cache.element_indices) == cache.face_count > 0 || return 0
     tile = metal_reciprocal_tile_setting()
     tile == 0 && return 0
@@ -218,10 +218,11 @@ _metal_tile_launch!(queue, pipeline, width::Int, height::Int, arguments...) =
 """Assemble the regular pairs into `lhs` and `rhs_partial` with reciprocal tiles.
 
 `transforms` is `_launch_metal_fused_pair_kernels!`'s. `q_values` is the host copy of the
-drives, which decides the tiles that need a right-hand side.
+drives, which decides the tiles that need a right-hand side. `panel_tables` adds the finer
+rules of large panels (BeatEngineMetalLargePanels.jl) to the tile pairs that have one.
 """
 function _launch_metal_reciprocal_tiles!(lhs, rhs_partial, q_neumann, q_values, cache::MetalRegularAssemblyCache, k::Float32,
-                                         transforms, tables::MetalReciprocalTables, blocks)
+                                         transforms, tables::MetalReciprocalTables, blocks, panel_tables=nothing)
     queue = Metal.global_queue(Metal.device())
     kernels = _metal_tile_kernels_for(Metal.device())
     packed = _metal_packed_pair_tables_for(cache)
@@ -232,6 +233,9 @@ function _launch_metal_reciprocal_tiles!(lhs, rhs_partial, q_neumann, q_values, 
     driven = [any(!iszero(q_values[element_dp0[cache.element_indices[position]], drive])
                   for position in ((i - 1) * tile + 1):min(i * tile, face_count), drive in axes(q_values, 2))
               for i in 1:tile_count]
+    large = [panel_tables !== nothing && any(!=(cache.rule_count), view(panel_tables.point_counts, ((i - 1) * tile + 1):min(i * tile, face_count)))
+             for i in 1:tile_count]
+    block_floats = panel_tables === nothing ? nothing : reinterpret(Float32, blocks)
     for i in 1:tile_count, j in i:tile_count
         a0, b0 = (i - 1) * tile, (j - 1) * tile
         a_panels, b_panels = min(tile, face_count - a0), min(tile, face_count - b0)
@@ -248,6 +252,9 @@ function _launch_metal_reciprocal_tiles!(lhs, rhs_partial, q_neumann, q_values, 
                 blocks, packed.points4, packed.normals4, cache.areas, packed.curls4, cache.faces,
                 gather.elements, offsets, trials, config)
         end
+        if large[i] || large[j]
+            _launch_metal_large_panel_tile!(block_floats, packed, cache, gather, panel_tables, k, transforms, i, j)
+        end
         if both
             _metal_tile_launch!(queue, kernels.gather_both, a_nodes, b_nodes,
                 blocks, lhs, gather.chunk_nodes, tables.rows, tables.columns, config)
@@ -262,5 +269,7 @@ function _launch_metal_reciprocal_tiles!(lhs, rhs_partial, q_neumann, q_values, 
                 gather.elements, cache.element_dp0_dofs, q_neumann)
         end
     end
+    # Drops this view only; the scratch itself is the caller's.
+    block_floats === nothing || Metal.unsafe_free!(block_floats)
     return nothing
 end

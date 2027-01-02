@@ -688,7 +688,7 @@ function assemble_burton_miller_neumann_system_metal(
     end
     d_q = q_host isa MtlArray ? q_host : MtlArray(Complex{T}.(q_host))
     owns_q = !(q_host isa MtlArray)
-    tile = reciprocal_tiles ? _metal_reciprocal_tile_size(device_cache, drive_count, near_static, large_panels) : 0
+    tile = reciprocal_tiles ? _metal_reciprocal_tile_size(device_cache, drive_count, near_static) : 0
     reciprocal = tile == 0 ? nothing : _metal_reciprocal_tables_for(device_cache, tile)
     duffy_pipeline = gpu_touching_panels ? _metal_duffy_plan_pipeline(large_panels, near_static, T) : nothing
     touching = duffy_pipeline === nothing ? nothing : (; pipeline=duffy_pipeline, plan=large_panels, mesh)
@@ -740,7 +740,7 @@ function assemble_burton_miller_neumann_system_metal(
                     _launch_metal_fused_pair_kernels!(lhs, rhs_partial, d_q, device_cache, k, transforms, blocks, stage_timings, panel_tables)
                 else
                     _launch_metal_reciprocal_tiles!(lhs, rhs_partial, d_q, q_host isa MtlArray ? Array(q_host) : q_host,
-                        device_cache, k, transforms, reciprocal, blocks)
+                        device_cache, k, transforms, reciprocal, blocks, panel_tables)
                 end
                 Metal.synchronize()
             finally
