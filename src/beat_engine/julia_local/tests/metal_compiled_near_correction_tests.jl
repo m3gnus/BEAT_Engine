@@ -91,6 +91,14 @@ end
     # The assembly and the field follow the report: the same numbers as with the rules off.
     @test values(between) == values(run(5.0, "metal", "0"))
     @test values(between) != values(run(5.0, "metal", "4"))
+    # The request's own limit gives the numbers of the same limit from the environment.
+    function requested(limit)
+        request = request_at(5.0, "metal")
+        request["solver_options"]["large_panel_kh_limit"] = limit
+        return withenv(() -> solve(request), "BLAB_BEAT_LARGE_PANEL_KH" => nothing)
+    end
+    @test values(requested(6)) == values(between)
+    @test values(requested(4)) == values(run(5.0, "metal", "4"))
 end
 
 @testset "A retained Metal field uses the Metal limit" begin
@@ -114,6 +122,12 @@ end
         field(limit=nothing) = withenv("BLAB_BEAT_LARGE_PANEL_KH" => limit) do
             Array(Bundle.evaluate_bem_field_request(request, joinpath(directory, "request.json")))
         end
+        requested(limit) = withenv("BLAB_BEAT_LARGE_PANEL_KH" => nothing) do
+            own = merge(request, Dict("large_panel_kh_limit" => limit))
+            Array(Bundle.evaluate_bem_field_request(own, joinpath(directory, "request.json")))
+        end
+        @test requested(6) == field()
+        @test requested(4) == field("4") != field()
         @test field() == field("0")
         @test field() != field("4")
     end
