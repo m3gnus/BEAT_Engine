@@ -149,6 +149,18 @@ function open_box_mesh()
     return String(take!(io))
 end
 
+@testset "a CPU solve does not read the Metal solve's settings" begin
+    bundle = RefinementBundle
+    mktempdir() do directory
+        mesh_path = joinpath(directory, "plate.msh")
+        write(mesh_path, bundle.workload_plate_mesh())
+        request = bundle.representative_workload_request(mesh_path)
+        request["frequencies_hz"] = [1000.0]
+        request["solver_options"]["bem_backend"] = "cpu"
+        @test withenv(() -> exterior_option_run(bundle, request), "BLAB_BEAT_DENSE_SOLVE" => "bogus") !== nothing
+    end
+end
+
 @testset "exterior formulation and boundary options reach the solve" begin
     bundle = RefinementBundle
     mktempdir() do directory

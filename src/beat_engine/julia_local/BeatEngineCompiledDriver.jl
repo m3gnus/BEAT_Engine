@@ -1404,8 +1404,9 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     # `metal_sweep_overlap_plan`. The producer builds exactly what the
     # sequential branch below builds, from the same inputs.
     frequencies_hz = request["frequencies_hz"]
-    metal_solve_plan = (metal_verified ? BeatEngineCore.beat_verified_solve_plan : beat_dense_solve_plan)(
-        p1_space.global_dof_count, length(excitations))
+    metal_solve_plan = direct_metal_assembly ?
+        (metal_verified ? BeatEngineCore.beat_verified_solve_plan : beat_dense_solve_plan)(
+            p1_space.global_dof_count, length(excitations)) : nothing
     dense_sweep_state = direct_metal_assembly && metal_solve_plan.method === :gmres ?
                         BeatEngineCore.BeatDenseSweepState(FloatType) : nothing
     metal_fused_kwargs = (
