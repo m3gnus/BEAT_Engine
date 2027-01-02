@@ -549,15 +549,16 @@ reciprocal tiles evaluate it once and write both directions. Nothing is assumed
 about the symmetry of the assembled system.
 
 They run with the 6-point regular rule (`quadrature_order: 4`) when a frequency
-needs neither the near correction nor large-panel integration. Every other
-frequency uses the stock kernels. `metal_regular_kernel` in each result says
-which ran: `reciprocal_tiles` or `packed_fused`. A smaller
+needs neither the near correction nor large-panel integration. At every other
+frequency the stock kernels take the regular pairs. Touching pairs of large
+panels have their own GPU pass (next section). `metal_regular_kernel` in each
+result says which ran: `reciprocal_tiles` or `packed_fused`. A smaller
 `BLAB_BEAT_LARGE_PANEL_KH` therefore leaves fewer frequencies to the tiles.
 
 The two kernels sum in different orders, so their results differ by Float32
 rounding. macOS compiles the tile kernels from source on first use; nothing
 prebuilt is installed. `BLAB_METAL_RECIPROCAL_TILES=off` keeps the verified
-solve on the stock kernels.
+solve's regular pairs on the stock kernels.
 
 Measured on an M1 Max with one quarter-symmetric horn, one drive and 33
 frequencies from 200 Hz to 20 kHz, in a warm worker. Median and range of nine
@@ -579,13 +580,50 @@ replace those pairs' blocks before the singular pass adds them up, so nothing
 is subtracted. Rules and orders are the same.
 
 The kernel builds the vector between two points from the edges at the vertex
-they share, so it never subtracts nearby coordinates. That makes its Float32
-blocks more accurate than the CPU pass's. The two differ by rounding.
+they share, so it never subtracts nearby coordinates. Both passes differ from
+Float64 by Float32 rounding. Worst error of one pair's blocks, against Float64:
+
+| Mesh | GPU | CPU pass |
+| --- | --- | --- |
+| Test ellipsoid, order 16 | 2.3e-5 | 4.0e-5 |
+| 1,834 triangles, 20 kHz | 9.6e-6 | 1.7e-5 |
+| 5,312 triangles, 20 kHz | 3.2e-5 | 3.2e-5 |
+
+The last two rows take every 23rd pair. Over a pass with few pairs either one
+can be the closer.
 
 `metal_large_panel_touching` in each result says where these pairs ran: `gpu`,
 `cpu`, or `none` without large panels. The CPU still does them with the near
 correction on, above order 16, and on a GPU whose SIMD groups are not 32 wide.
 `BLAB_METAL_LARGE_PANEL_TOUCHING=cpu` selects it for comparison.
+
+Whole verified solves of two quarter-symmetric horns on an M1 Max, 33
+frequencies from 200 Hz to 20 kHz, in a warm worker. Median and range of three
+interleaved solves, in seconds:
+
+| Triangles | `BLAB_BEAT_LARGE_PANEL_KH` | Touching pairs on the CPU | On the GPU |
+| --- | --- | --- | --- |
+| 1,834 | 4 | 6.41 (6.32-6.52) | 3.21 (3.08-5.23) |
+| 1,834 | 6 | 5.52 (5.47-5.57) | 2.74 (2.68-2.81) |
+| 5,312 | 4 | 13.72 (13.59-14.07) | 10.94 (10.88-11.22) |
+| 5,312 | 6 | 10.71 (10.54-11.26) | 8.85 (8.54-9.10) |
+
+There is no size limit below which the CPU takes over, because none was found.
+One assembly of the same meshes, at wavenumbers chosen to make a given number of
+panels large; median of ten, in milliseconds:
+
+| Large panels | 1,834 triangles: CPU / GPU | 5,312 triangles: CPU / GPU |
+| --- | --- | --- |
+| 2 | 63 / 57 | 282 / 266 |
+| 4 | 59 / 56 | 281 / 265 |
+| 17 | 69 / 58 | 308 / 283 |
+| 64-65 | 92 / 66 | 380 / 342 |
+| 256-257 | 150 / 97 | 538 / 435 |
+| 1,024-1,025 | 675 / 291 | 1,320 / 771 |
+
+Up to four large panels the two are equal within the spread of the runs. The
+first solve of a mesh also lists its pairs, 0.06 to 0.27 s here, and the first
+of a process loads the kernel.
 
 ## FEM static condensation
 

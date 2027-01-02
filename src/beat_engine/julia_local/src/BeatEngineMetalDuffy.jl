@@ -10,7 +10,7 @@ const BEAT_METAL_TOUCHING_ENV = "BLAB_METAL_LARGE_PANEL_TOUCHING"
 const _METAL_DUFFY_MAX_ORDER = 16
 # One SIMD group per pair. Its lanes share the pair's points.
 const _METAL_DUFFY_LANES = 32
-# One command buffer stays below this many points: macOS ends one that runs too long.
+# These rules put at most this many points in one command buffer: macOS ends one that runs too long.
 const _METAL_DUFFY_LAUNCH_POINTS = 5.0e8
 
 # The kernel's `Duffy`, field for field.
@@ -61,8 +61,8 @@ end
 # One touching pair, in the order of its singular cache. `corners` holds the vertices of both
 # panels, the shared ones first, two bits each.
 struct MetalTouchingPair
-    test::Int32
-    trial::Int32
+    test_index::Int32
+    trial_index::Int32
     kind::Int32
     corners::UInt32
 end
@@ -95,38 +95,50 @@ end
 _release_metal_touching_pairs!(cache) =
     (lock(() -> delete!(_metal_touching_pairs, cache.gather_tables), _metal_packed_cache_lock); nothing)
 
-# The launches of one pass: (order, kind, the pairs' (position, test, trial, corners), zero-based).
-function _metal_duffy_launches(plan::LargePanelPlan, pairs::Vector{MetalTouchingPair})
+# Points of one pair: `duffy_rule`'s regions for the kind, times `order` in four dimensions.
+_metal_duffy_points(order::Int, kind::Int) = (6, 5, 2)[kind] * order^4
+
+# The launches of one pass: (order, kind, the pairs' (position, test, trial, corners), zero-based,
+# whether to submit what is queued first). The first launch always does, so the stock singular pass
+# queued before it is in another command buffer.
+function _metal_duffy_launches(plan::LargePanelPlan, pairs::Vector{MetalTouchingPair}, max_points::Float64=_METAL_DUFFY_LAUNCH_POINTS)
     groups = Dict{Tuple{Int,Int},Vector{NTuple{4,UInt32}}}()
     for (position, pair) in enumerate(pairs)
-        plan.panel_orders[pair.test] == 0 && plan.panel_orders[pair.trial] == 0 && continue
-        order = max(plan.singular_orders[pair.test], plan.singular_orders[pair.trial])
+        _large_panel_pair_is_large(plan, pair) || continue
+        order = _large_panel_pair_order(plan, pair)
         push!(get!(() -> NTuple{4,UInt32}[], groups, (order, Int(pair.kind))),
-            (UInt32(position - 1), UInt32(pair.test - 1), UInt32(pair.trial - 1), pair.corners))
+            (UInt32(position - 1), UInt32(pair.test_index - 1), UInt32(pair.trial_index - 1), pair.corners))
     end
-    launches = Tuple{Int,Int,Vector{NTuple{4,UInt32}}}[]
+    launches = Tuple{Int,Int,Vector{NTuple{4,UInt32}},Bool}[]
+    queued = max_points
     for (order, kind) in sort!(collect(keys(groups)))
-        size = max(1, floor(Int, _METAL_DUFFY_LAUNCH_POINTS / ((6, 5, 2)[kind] * order^4)))
-        append!(launches, [(order, kind, part) for part in Iterators.partition(groups[(order, kind)], size)])
+        pair_points = _metal_duffy_points(order, kind)
+        for part in Iterators.partition(groups[(order, kind)], max(1, floor(Int, max_points / pair_points)))
+            points = length(part) * pair_points
+            submit = queued + points > max_points
+            queued = submit ? points : queued + points
+            push!(launches, (order, kind, part, submit))
+        end
     end
     return launches
 end
 
 """Replace the blocks of the touching pairs that have a large panel. Returns the buffers to free once the GPU is done."""
-function _launch_metal_duffy_pairs!(lhs_values, rhs_values, touching, regular_cache, cache, k::Float32, signs, part_count)
+function _launch_metal_duffy_pairs!(lhs_values, rhs_values, touching, regular_cache, cache, k::Float32, signs, part_count,
+                                    max_points::Float64=_METAL_DUFFY_LAUNCH_POINTS)
     (; pipeline, plan, mesh, transform) = touching
     packed = _metal_packed_pair_tables_for(regular_cache)
     vertices4 = _metal_fused_singular_tables_for(regular_cache, cache).vertices4
     queue = Metal.global_queue(Metal.device())
     padded(values) = ntuple(i -> i <= length(values) ? Float32(values[i]) : 0.0f0, _METAL_DUFFY_MAX_ORDER)
     lists = Any[]
-    for (order, kind, list) in _metal_duffy_launches(plan, _metal_touching_pairs_for(mesh, cache, transform))
+    for (order, kind, list, submit) in _metal_duffy_launches(plan, _metal_touching_pairs_for(mesh, cache, transform), max_points)
+        submit && Metal.flush!(queue)
         nodes, weights = gauss_rule_1d(Float64, order)
         push!(lists, MtlArray(list))
         _metal_source_launch!(queue, pipeline, (_METAL_DUFFY_LANES * length(list), 1), (_METAL_DUFFY_LANES, 1),
             lhs_values, rhs_values, lists[end], cache.jac_scales, cache.normal_products, vertices4, packed.normals4, packed.curls4,
             _MetalDuffyConfig(cache.pair_count, part_count, order, kind, k, inv(k), signs, padded(nodes), padded(weights)))
-        length(list) * (6, 5, 2)[kind] * order^4 > _METAL_DUFFY_LAUNCH_POINTS / 4 && Metal.flush!(queue)
     end
     return lists
 end

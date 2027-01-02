@@ -82,6 +82,7 @@ end
 
 # A closed octahedral sphere stretched along +z, so the top panels are about
 # three times the bottom ones, cut along x = 0 and y = 0 for the reduced forms.
+# :ground is the whole shape clear of the ground; :standing is cut at y = 0 and stands on it.
 function _large_panel_sphere(::Type{T}; symmetry::Symbol=:off, level::Int=2) where {T<:AbstractFloat}
     if symmetry == :ground
         mesh = _large_panel_sphere(T; level=level)
@@ -110,7 +111,8 @@ function _large_panel_sphere(::Type{T}; symmetry::Symbol=:off, level::Int=2) whe
     keep(face) = all(
         (symmetry == :off) ||
         (symmetry == :x && vertices[v][1] >= -1e-12) ||
-        (symmetry == :xy && vertices[v][1] >= -1e-12 && vertices[v][2] >= -1e-12)
+        (symmetry == :standing && vertices[v][2] >= -1e-12) ||
+        (symmetry in (:xy, :x_ground) && vertices[v][1] >= -1e-12 && vertices[v][2] >= -1e-12)
         for v in face
     )
     kept = filter(keep, faces)

@@ -57,6 +57,9 @@ The subtracted term is the same kernel with negated weights. Image-touching pair
 take the form the CPU assembly already uses: the regular pass or correction leaves
 them under the fine rule,
 then `(Duffy fine - regular fine) - (Duffy base - regular base)` finishes them.
+A verified Metal solve that integrates touching pairs on the GPU subtracts
+nothing for them, image-touching pairs included: the regular kernels skip these
+pairs, and the singular pass adds their Duffy blocks with the fine rule once.
 
 ## What it covers
 
