@@ -11,7 +11,8 @@ problem.
 ## The rule
 
 A panel with `k * h` above the limit gets its own quadrature order. The limit is 6
-on Metal and 4 on every other backend; CUDA and ROCm only count panels against it.
+on Metal and 4 on every other backend and in the verified Metal solve
+(`metal_verified_solve`); CUDA and ROCm only count panels against it.
 The order is
 
 ```text
@@ -151,7 +152,7 @@ against 680 at a limit of 6. A limit of 3 is not consistently better near the pe
 takes in more. Below order 4 a rule would be no better than the base rule, so order 4
 is the lowest used.
 
-Metal keeps a limit of 6, because the correction costs more there and gained little on the
+The stock Metal solve keeps a limit of 6, because the correction costs more there and gained little on the
 mesh measured: `julia_local/test_meshes/sample_detailed.msh` (7,000 triangles), Float32, full model, on one
 Apple GPU on a busy machine. The error is the largest within 20 dB of the peak against a limit
 of 2, and assembly is the median of three interleaved runs:
@@ -164,7 +165,10 @@ of 2, and assembly is the median of three interleaved runs:
 
 With panels between the two limits, Metal and CPU results differ by the error that a limit of 6
 leaves: up to 0.9 dB on the meshes in the table before this one. Set
-`BLAB_BEAT_LARGE_PANEL_KH` to run both under one limit.
+`BLAB_BEAT_LARGE_PANEL_KH` to run both under one limit. The verified Metal solve corrects large
+panels on the GPU, where a limit of 4 costs little more than 6 (`Metal Backend.md`), so it uses 4. A
+field request for retained boundary data does not say how it was solved and uses the limit of its
+backend.
 
 ## Gates
 

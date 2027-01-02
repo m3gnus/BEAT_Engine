@@ -1386,7 +1386,7 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     cpu_field_cache_by_order = Dict{Int,Any}(base_order => cpu_field_cache)
     cpu_assembly_cache_by_order = Dict{Tuple{Int,Bool},Any}()
     # Every backend reports large panels; only CPU and Metal integrate them.
-    large_panel_mesh_rules = LargePanelRules(mesh, singular_order; backend)
+    large_panel_mesh_rules = LargePanelRules(mesh, singular_order; backend, verified=metal_verified)
     large_panel_rules = backend in (:cpu, :metal) ? large_panel_mesh_rules : nothing
     large_panel_warned = false
     cancel_path = get(request, "cancel_path", nothing)

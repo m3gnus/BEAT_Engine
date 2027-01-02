@@ -48,7 +48,8 @@ const _LP = BeatEngineCore
     metal = LargePanelRules(mesh, 4; backend=:metal)
     report(r, kh) = large_panel_report(r, kh / h, large_panel_plan(r, kh / h), "")
     withenv("BLAB_BEAT_LARGE_PANEL_KH" => nothing) do
-        @test [_LP.beat_large_panel_kh_limit(b) for b in (:cpu, :metal, :cuda, :rocm)] == [4.0, 6.0, 4.0, 4.0]
+        @test [_LP.large_panel_default_kh_limit(b) for b in (:cpu, :metal, :cuda, :rocm)] == [4.0, 6.0, 4.0, 4.0]
+        @test report(LargePanelRules(mesh, 4; backend=:metal, verified=true), 5.0).correction == "applied"
         @test report(rules, 5.0).correction == "applied" && report(rules, 5.0).limit == 4.0
         @test report(metal, 5.0).correction == "not_needed" && report(metal, 5.0).limit == 6.0
         @test report(metal, 5.0).panels == 0

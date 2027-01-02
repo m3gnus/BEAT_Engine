@@ -99,7 +99,7 @@ mktempdir() do directory
         for (limit, expected) in (
             ("4", ["none", "gpu", "gpu"]),
             ("6", ["none", "none", "gpu"]),
-            (nothing, ["none", "none", "gpu"]),
+            (nothing, ["none", "gpu", "gpu"]),
         )
             withenv("BLAB_BEAT_LARGE_PANEL_KH" => limit) do
                 touching(results) = [r["diagnostics"]["metal_large_panel_touching"] for r in results]
