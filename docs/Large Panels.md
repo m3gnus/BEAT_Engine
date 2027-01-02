@@ -31,8 +31,10 @@ of its points. Each panel decides from its own size:
   of its panels, and never below the request's `singular_order`;
 - field evaluation uses each panel's rule for its sources.
 
-`BLAB_BEAT_LARGE_PANEL_KH` overrides the limit on every backend. `0` turns this off, which is how
-to reproduce the fixed-rule numbers.
+The solver option `large_panel_kh_limit` sets the limit for one exterior compiled request on CPU or
+Metal; give a `bem_field` pressure request the same value to evaluate its field with the same rules.
+`BLAB_BEAT_LARGE_PANEL_KH` overrides the limit on every backend, including a request's own. `0` turns
+this off in either, which is how to reproduce the fixed-rule numbers.
 
 ## How it is applied
 
@@ -165,10 +167,10 @@ of 2, and assembly is the median of three interleaved runs:
 
 With panels between the two limits, Metal and CPU results differ by the error that a limit of 6
 leaves: up to 0.9 dB on the meshes in the table before this one. Set
-`BLAB_BEAT_LARGE_PANEL_KH` to run both under one limit. The verified Metal solve corrects large
+`large_panel_kh_limit` to run both under one limit. The verified Metal solve corrects large
 panels on the GPU, where a limit of 4 costs little more than 6 (`Metal Backend.md`), so it uses 4. A
-field request for retained boundary data does not say how it was solved and uses the limit of its
-backend.
+field request for retained boundary data does not say how it was solved: without its own
+`large_panel_kh_limit` it uses the limit of its backend.
 
 ## Gates
 

@@ -840,6 +840,8 @@ function solve_request_impl(request)
     rule = triangle_rule(FloatType, base_regular_order)
     cpu_field_cache = build_field_evaluation_cache(mesh, rule; symmetry_mode=Symbol(symmetry_mode))
     singular_order = Int(get_value(config, "singular_order", 4))
+    get_value(config, "large_panel_kh_limit", nothing) === nothing ||
+        error("large_panel_kh_limit requires a compiled exterior request.")
     identity_p1_p1 = assemble_l2_identity_matrix(mesh, p1_space, dp0_space, rule, :p1, :p1; symmetry_mode=Symbol(symmetry_mode))
     identity_p1_dp0 = assemble_l2_identity_matrix(mesh, p1_space, dp0_space, rule, :p1, :dp0; symmetry_mode=Symbol(symmetry_mode))
     rho = FloatType(get_value(config, "rho", 1.21))

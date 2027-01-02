@@ -5,6 +5,7 @@ These options apply to exterior compiled systems on the CPU backend with
 combination is refused, except that `x_ground` and `near_correction_above_band` also accept
 `operator_matrices` and that coupled FEM-BEM systems accept [the formulation](#coupled-systems). They work with `off`, `x` and `xy` symmetry; `ground`
 and `x_ground` work with everything except a baffle.
+`large_panel_kh_limit` also works on Metal and with `operator_matrices`.
 
 | solver option | default | meaning |
 |---|---|---|
@@ -13,6 +14,7 @@ and `x_ground` work with everything except a baffle.
 | `boundary_admittance` | none | object of boundary ID to `rho c / Z`, a number or `[re, im]` |
 | `infinite_baffle_boundary_id` | none | the boundary that closes the horn's mouth |
 | `near_correction_above_band` | `refuse` | with `near_correction_enabled`, `skip` solves frequencies above the [static near correction](near-correction-static.md)'s range without it |
+| `large_panel_kh_limit` | `4` on CPU, `6` on Metal, `4` in the verified Metal solve | the `k * h` above which a panel gets its [own finer rule](Large%20Panels.md); `0` turns those rules off. |
 
 A worker lists the options it supports per backend under
 `exterior_bem_options`. The client refuses a request that uses one the worker

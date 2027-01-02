@@ -88,6 +88,11 @@ The gradient is differentiated analytically; near-panel quadrature is refined
 adaptively on the CPU for both backends. Samples on the boundary are unsupported.
 With positive-time phasors, velocity is `gradient / (-i * omega * density)`.
 
+A pressure request on CPU or Metal may carry `large_panel_kh_limit`
+([Large Panels](Large%20Panels.md)). Support is advertised per backend under
+`exterior_bem_options`. Clients must check it first, because an older worker
+ignores the field and uses its own limit.
+
 Before submission the client checks the selected contract versions, operation,
 precision, solve kind, requested backend, and marker cancellation support when
 used. Interior FEM uses CPU; BEM backend selection applies to exterior and coupled

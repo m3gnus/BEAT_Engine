@@ -56,6 +56,15 @@ const _LP = BeatEngineCore
         @test report(metal, 7.0).correction == "applied"
         @test large_panel_plan(metal, 7.0 / h).panel_orders == large_panel_plan(rules, 7.0 / h).panel_orders
     end
+    # A request's own limit wins over every solve path's default, the verified Metal solve's too.
+    for (backend, verified) in ((:cpu, false), (:metal, false), (:metal, true)), (kh_limit, applied) in ((6, false), (4, true))
+        chosen = LargePanelRules(mesh, 4; backend, verified, kh_limit)
+        withenv("BLAB_BEAT_LARGE_PANEL_KH" => nothing) do
+            @test report(chosen, 5.0).limit == kh_limit
+            @test (report(chosen, 5.0).correction == "applied") == applied
+        end
+        @test withenv(() -> report(chosen, 5.0).limit, "BLAB_BEAT_LARGE_PANEL_KH" => "3") == 3.0
+    end
     withenv("BLAB_BEAT_LARGE_PANEL_KH" => "4") do
         @test report(metal, 5.0).correction == "applied"
     end
@@ -469,6 +478,17 @@ end
                             SVector{3,Float64}.(points), mesh, pressure, neumann, k, retained.field_cache,
                         )
                         @test norm(actual - plain) > 1.0e-5 * norm(actual)
+                        # A request's own limit, here off, reaches its field and nothing after it.
+                        off = merge(request, Dict("large_panel_kh_limit" => 0))
+                        @test driver.evaluate_bem_field_request(off, request_path) == plain
+                        @test driver.evaluate_bem_field_request(request, request_path) == actual
+                        for refused in (Dict("large_panel_kh_limit" => -1),
+                                        Dict("large_panel_kh_limit" => 4, "bem_backend" => "cuda"),
+                                        Dict("large_panel_kh_limit" => 4, "quadrature_order" => 4,
+                                             "field_quantity" => "pressure_gradient_v1"))
+                            @test_throws "large_panel_kh_limit" driver.evaluate_bem_field_request(
+                                merge(request, refused), request_path)
+                        end
                     end
                 end
             end
@@ -556,6 +576,27 @@ end
                 @test values(disabled) == values(below)
                 @test values(planned) != values(disabled)
             end
+            # The request's limit does what the environment's does, which wins over it.
+            by_environment = withenv(solve_compiled, "BLAB_BEAT_LARGE_PANEL_KH" => "6")
+            compiled["solver_options"]["large_panel_kh_limit"] = 6
+            by_request = withenv(solve_compiled, "BLAB_BEAT_LARGE_PANEL_KH" => nothing)
+            @test by_request["quantities"] == by_environment["quantities"]
+            @test by_request["diagnostics"]["large_panel_count"] == count(>(0), plan.panel_orders)
+            overridden = withenv(solve_compiled, "BLAB_BEAT_LARGE_PANEL_KH" => "0")
+            @test overridden["diagnostics"]["large_panel_correction"] == "disabled"
+            compiled["solver_options"]["large_panel_kh_limit"] = 0
+            off = withenv(solve_compiled, "BLAB_BEAT_LARGE_PANEL_KH" => nothing)
+            @test off["diagnostics"]["large_panel_correction"] == "disabled"
+            for bad in (-1, true, "4")
+                compiled["solver_options"]["large_panel_kh_limit"] = bad
+                @test_throws "large_panel_kh_limit" driver.solve_request(compiled; event_mode=true)
+            end
+            compiled["solver_options"]["large_panel_kh_limit"] = 4
+            compiled["solver_options"]["bem_backend"] = "cuda"
+            @test_throws "large_panel_kh_limit" driver.solve_request(compiled; event_mode=true)
+            source["config"]["large_panel_kh_limit"] = 6
+            @test_throws "large_panel_kh_limit" LargePanelSourceDriver.solve_request(source)
+            delete!(source["config"], "large_panel_kh_limit")
             source["config"]["near_correction_enabled"] = true
             source["config"]["near_correction_order"] = 4
             near = withenv(solve_source, "BLAB_BEAT_LARGE_PANEL_KH" => "6")
@@ -566,6 +607,14 @@ end
             @test length(warnings) == 1
             @test occursin("near corrections", only(warnings)["message"])
         end
+    end
+end
+
+@testset "A coupled or interior system refuses a large-panel limit" begin
+    refuse = _LargePanelCompiledDriver.refuse_exterior_bem_options
+    for has_exterior in (true, false)
+        @test_throws "large_panel_kh_limit" refuse(Dict("large_panel_kh_limit" => 4), has_exterior)
+        @test refuse(Dict{String,Any}(), has_exterior) === nothing
     end
 end
 

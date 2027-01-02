@@ -167,6 +167,8 @@ def exterior_bem_options(options: dict) -> list[str]:
         names.append("near_correction_above_band")
     if options.get("metal_verified_solve"):
         names.append("metal_verified_solve")
+    if options.get("large_panel_kh_limit") is not None:
+        names.append("large_panel_kh_limit")
     return names
 
 
@@ -207,6 +209,9 @@ def _exterior_bem_options(request: dict) -> None:
         _fail(f"{path}.metal_verified_solve", "metal_verified_solve must be true or false")
     if options.get("near_correction_above_band", "refuse") not in ("refuse", "skip"):
         _fail(f"{path}.near_correction_above_band", "near_correction_above_band must be refuse or skip")
+    limit = options.get("large_panel_kh_limit")
+    if limit is not None and not (_real(limit) and limit >= 0):
+        _fail(f"{path}.large_panel_kh_limit", "large_panel_kh_limit must be a finite number of at least 0")
     names = exterior_bem_options(options)
     if not names:
         return

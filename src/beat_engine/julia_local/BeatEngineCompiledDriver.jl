@@ -1067,6 +1067,8 @@ function refuse_exterior_bem_options(options, has_exterior::Bool)
         error("infinite_baffle_boundary_id requires an exterior system.")
     lowercase(strip(String(get(options, "symmetry", "off")))) == "x_ground" &&
         error("x_ground symmetry requires an exterior system.")
+    get(options, "large_panel_kh_limit", nothing) === nothing ||
+        error("large_panel_kh_limit requires an exterior system.")
     return nothing
 end
 
@@ -1298,6 +1300,9 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     base_order = Int(get(options, "quadrature_order", 4))
     singular_order = Int(get(options, "singular_order", 4))
     base_rule = triangle_rule(FloatType, base_order)
+    large_panel_kh_limit = BeatEngineCore.requested_large_panel_kh_limit(options)
+    large_panel_kh_limit === nothing || backend in (:cpu, :metal) ||
+        error("large_panel_kh_limit needs the CPU or Metal backend.")
     near_damping = formulation === :complex_k ? complex_k_shift : zero(FloatType)
     near_options !== nothing && near_options.skip_above_band && backend != :cpu && error(
         "near_correction_above_band \"skip\" needs the CPU backend.")
@@ -1389,7 +1394,9 @@ function solve_exterior_request(request, system, unbounded_region; event_mode=fa
     cpu_field_cache_by_order = Dict{Int,Any}(base_order => cpu_field_cache)
     cpu_assembly_cache_by_order = Dict{Tuple{Int,Bool},Any}()
     # Every backend reports large panels; only CPU and Metal integrate them.
-    large_panel_mesh_rules = LargePanelRules(mesh, singular_order; backend, verified=metal_verified)
+    large_panel_mesh_rules = LargePanelRules(
+        mesh, singular_order; backend, verified=metal_verified, kh_limit=large_panel_kh_limit,
+    )
     large_panel_rules = backend in (:cpu, :metal) ? large_panel_mesh_rules : nothing
     large_panel_warned = false
     cancel_path = get(request, "cancel_path", nothing)
@@ -4451,6 +4458,9 @@ function evaluate_bem_field_request_impl(request, request_path)
         backend in (:cpu, :cuda, :rocm) || error("BEM pressure gradients require CPU, CUDA, or ROCm.")
         Int(get(request, "quadrature_order", 4)) == 4 || error("BEM gradients require fourth-order quadrature.")
     end
+    large_panel_kh_limit = BeatEngineCore.requested_large_panel_kh_limit(request)
+    large_panel_kh_limit === nothing || (backend in (:cpu, :metal) && quantity == "pressure") ||
+        error("large_panel_kh_limit needs a pressure field on the CPU or Metal backend.")
     retained = retained_bem_field_evaluation_cache(request, request_path, FloatType, backend, symmetry)
     mesh = retained.mesh
     pressure, pressure_shape = read_field_binary_array(
@@ -4501,7 +4511,7 @@ function evaluate_bem_field_request_impl(request, request_path)
     # The retained sources hold the base rule. A frequency with large panels
     # evaluates with this frequency's sources instead, as the solve did.
     large_panels = backend in (:cpu, :metal) ?
-        large_panel_plan(LargePanelRules(mesh; backend), wavenumber) : nothing
+        large_panel_plan(LargePanelRules(mesh; backend, kh_limit=large_panel_kh_limit), wavenumber) : nothing
     if large_panels !== nothing
         planned = build_field_evaluation_cache(
             mesh, retained.rule; symmetry_mode=symmetry, large_panels=large_panels,

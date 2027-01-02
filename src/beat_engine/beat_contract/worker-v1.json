@@ -51,10 +51,12 @@
       "boundary_admittance",
       "infinite_baffle_boundary_id",
       "x_ground",
-      "near_correction_above_band"
+      "near_correction_above_band",
+      "large_panel_kh_limit"
     ],
     "metal": [
-      "metal_verified_solve"
+      "metal_verified_solve",
+      "large_panel_kh_limit"
     ]
   },
   "exterior_transducer_options": {

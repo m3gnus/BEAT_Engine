@@ -247,6 +247,12 @@ def negotiate_submission(info: dict, request: dict, operation: str) -> dict:
                 quantity in quantities,
                 f"field quantity {quantity!r} is unavailable on {backend_name}; update the engine worker.",
             )
+        if request.get("large_panel_kh_limit") is not None:
+            # An older worker would ignore it and use its own limit.
+            _require(
+                "large_panel_kh_limit" in info.get("exterior_bem_options", {}).get(backend_name, []),
+                f"field option 'large_panel_kh_limit' is unavailable on {backend_name}; update BEAT Engine.",
+            )
     else:
         raise WorkerCompatibilityError(f"Unsupported client operation: {operation}")
     precision = str(options.get("precision", default_precision)).lower()

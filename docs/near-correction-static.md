@@ -247,7 +247,8 @@ too.
 
 **Large panels.** The large-panel correction (`docs/Large Panels.md`) also
 replaces BEAT's fixed rules, on pairs with a panel above its `k * h` limit (4 on
-the CPU and in the verified Metal solve, 6 in the stock Metal solve), by adding
+the CPU and in the verified Metal solve, 6 in the stock Metal solve, unless the
+request sets `large_panel_kh_limit`), by adding
 `I(fine, fine) - I(base, base)` after the base passes; the vectorised fused CPU
 system applies the fine rules directly instead. The two run together, and
 neither turns the other off:
