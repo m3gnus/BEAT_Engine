@@ -48,7 +48,7 @@ the base rule.
 
 | Stage | CPU | Metal |
 |---|---|---|
-| Regular pairs, fused | the SIMD kernels, called with each class of panels' rule | `_metal_large_panel_blocks_kernel!`, into the pair blocks before the gathers |
+| Regular pairs, fused | the SIMD kernels, called with each class of panels' rule | `_metal_large_panel_blocks_kernel!`, into the pair blocks before the gathers; `_metal_large_panel_tile_kernel!` in a verified solve, into the reciprocal tiles' scratch, once per direction |
 | Regular pairs, four operators | the SIMD kernels | the CPU pass on the host |
 | Touching pairs | the Duffy kernels, with a second order's rules | the same CPU pass on the host; on the GPU in a verified solve (`Metal Backend.md`) |
 | Field | a per-frequency source list | the same list on the device |

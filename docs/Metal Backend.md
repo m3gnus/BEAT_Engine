@@ -585,7 +585,28 @@ in seconds.
 | 5,312 | 6 | 8.67 (8.57-8.86) | 7.60 (7.45-7.93) | 6 of 33 |
 
 The gain depends on the mesh, the frequencies and the machine. On the smaller
-mesh it is within the spread of the runs.
+mesh it is within the spread of the runs. Assembly and dense solve times of the
+same runs, summed over the frequencies (the two overlap), the highest peak memory,
+and the largest difference between the two results at any frequency:
+
+| Triangles | Limit | Assembly, stock / tiles | Solve, stock / tiles | Peak MiB, stock / tiles | Pressure | Loads |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1,834 | 4 | 2.94 / 2.83 s | 0.46 / 0.44 s | 1,273 / 1,274 | 6.7e-7 | 3.0e-7 |
+| 1,834 | 6 | 2.53 / 2.52 s | 0.44 / 0.41 s | 1,235 / 1,251 | 7.5e-7 | 2.7e-7 |
+| 5,312 | 4 | 9.10 / 8.30 s | 5.20 / 5.39 s | 1,686 / 1,725 | 2.2e-6 | 4.2e-7 |
+| 5,312 | 6 | 6.97 / 6.31 s | 4.98 / 5.04 s | 1,665 / 1,637 | 2.4e-6 | 2.2e-7 |
+
+Against a CPU Float64 solve at the same limit, stock kernels and tiles have the
+same largest error at any frequency to two digits:
+
+| Triangles | Limit | Pressure | Loads |
+| --- | --- | --- | --- |
+| 1,834 | 4 | 2.4e-4 | 3.9e-5 |
+| 1,834 | 6 | 6.4e-5 | 1.9e-6 |
+| 5,312 | 4 | 3.8e-3 | 6.0e-5 |
+| 5,312 | 6 | 9.1e-5 | 1.7e-6 |
+
+The CPU solves at limit 4 used far pairs, which have an error of their own.
 
 #### Touching large panels
 
@@ -623,6 +644,16 @@ interleaved solves, in seconds:
 | 1,834 | 6 | 5.52 (5.47-5.57) | 2.74 (2.68-2.81) |
 | 5,312 | 4 | 13.72 (13.59-14.07) | 10.94 (10.88-11.22) |
 | 5,312 | 6 | 10.71 (10.54-11.26) | 8.85 (8.54-9.10) |
+
+The same runs' sums, highest peak memory and largest difference, as in the
+previous section. The errors against CPU Float64 are those of that section too.
+
+| Triangles | Limit | Assembly, CPU / GPU | Solve, CPU / GPU | Peak MiB, CPU / GPU | Pressure | Loads |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1,834 | 4 | 6.21 / 2.96 s | 0.46 / 0.62 s | 1,623 / 1,286 | 6.4e-7 | 1.9e-7 |
+| 1,834 | 6 | 5.34 / 2.57 s | 0.41 / 0.45 s | 1,603 / 1,254 | 5.2e-7 | 2.8e-7 |
+| 5,312 | 4 | 12.60 / 9.20 s | 5.29 / 5.20 s | 1,960 / 1,652 | 9.7e-7 | 4.2e-7 |
+| 5,312 | 6 | 9.42 / 6.92 s | 5.11 / 5.21 s | 1,895 / 1,635 | 8.0e-7 | 1.6e-7 |
 
 There is no size limit below which the CPU takes over, because none was found.
 One assembly of the same meshes, at wavenumbers chosen to make a given number of
